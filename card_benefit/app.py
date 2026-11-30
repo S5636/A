@@ -1862,15 +1862,25 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
 
     계좌가 이 대출 전용이 아니라 평소에도 쓰는 입출금 통장일 수 있어서,
     계좌만으로는 그 통장에서 나가는 전혀 무관한 거래까지 다 이 대출
-    상환으로 잘못 기록할 위험이 있다. 그래서 계좌 일치에 더해, 등록된
-    월상환액(있으면)과 금액이 크게 다르지 않은지, 등록된 매월 상환일
-    (있으면)과 알림 날짜가 ±3일 안인지도 같이 확인해서, 셋 다(계좌·금액·
-    날짜) 맞아야 최종 매칭한다 - 계좌/문구로 특정되는 가장 확실한 매칭이라
-    제일 먼저 시도한다."""
+    상환으로 잘못 기록할 위험이 있다(실제로 재현됨 - 사업자통장을 같이
+    쓰는 다른 대출이 그 통장에서 나간 전혀 무관한 소액 거래들을 전부
+    자기 상환으로 잘못 잡아먹었음). 그래서 "날짜·금액·출금계좌·대출
+    계좌(memo)" 네 가지가 전부 확인돼야만 매칭한다 - 어느 하나라도
+    판단할 근거가 없으면(알림에 금액/날짜가 안 찍혔거나, 대출에
+    월상환액/상환일을 안 넣어놨거나) 그냥 매칭을 포기한다(넘어가지
+    않고 그대로 둠). 계좌만 맞고 나머지 근거가 없다고 느슨하게
+    봐주지 않는다 - 계좌/문구로 특정되는 가장 확실한 매칭이라 제일
+    먼저 시도한다."""
     item = conn.execute(
         "SELECT * FROM inbox_items WHERE id = ? AND status = 'pending'", (inbox_id,)
     ).fetchone()
     if not item:
+        return False
+    if item["amount"] is None:
+        return False
+    try:
+        occurred_date = date.fromisoformat((item["occurred_at"] or "")[:10])
+    except ValueError:
         return False
     text = f"{item['merchant'] or ''} {item['raw_text'] or ''}"
     # "통장"/"계좌"라고 안 써 있어도 "출금 28,801원 대출이자결산 잔액
@@ -1976,25 +1986,20 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     # 등록해둔 출금계좌가 이 대출 전용이 아니라 평소에도 쓰는 입출금
     # 통장일 수 있다 - 그 통장에서 나가는 돈이면 금액/용도 상관없이 전부
     # 이 대출 상환으로 기록해버리면, 공과금·카드값 등 전혀 무관한 출금도
-    # 이 대출 잔액을 건드리게 된다. 계좌가 맞아도 등록된 월상환액과 금액이
-    # 터무니없이 다르면(허용폭은 _loan_amount_matches와 동일) 매칭하지
-    # 않는다 - 월상환액을 아직 등록 안 한 대출은 판단할 근거가 없으니
-    # 그대로 둔다.
-    if item["amount"] is not None:
-        matches = [l for l in matches if not l["monthly_payment"] or _loan_amount_matches(l, item["amount"])]
-    # 날짜도 같이 본다 - 계좌/금액이 맞아떨어져도 그 대출의 상환일과
-    # 동떨어진 날짜면 같은 통장에서 나간 별개의 거래일 가능성이 높다.
-    # 상환일이 31일처럼 그 달에 없는 날짜일 수 있어서(11월은 30일까지),
-    # _nearest_payment_day_gap이 그 달의 마지막 날로 보정해서 비교한다.
-    try:
-        occurred_date = date.fromisoformat((item["occurred_at"] or "")[:10])
-    except ValueError:
-        occurred_date = None
-    if occurred_date is not None:
-        matches = [
-            l for l in matches
-            if not l["payment_day"] or _nearest_payment_day_gap(l["payment_day"], occurred_date) <= 3
-        ]
+    # 이 대출 잔액을 건드리게 된다. 월상환액을 등록 안 한 대출은 금액을
+    # 판단할 근거 자체가 없으니(= 네 가지 중 하나를 확인할 수 없으니)
+    # 봐주지 않고 아예 후보에서 뺀다 - 계좌만 맞으면 통과시키는 예외를
+    # 두지 않는다.
+    matches = [l for l in matches if l["monthly_payment"] and _loan_amount_matches(l, item["amount"])]
+    # 날짜도 똑같이 엄격하게 본다 - 계좌/금액이 맞아떨어져도 그 대출의
+    # 상환일과 동떨어진 날짜면 같은 통장에서 나간 별개의 거래일 가능성이
+    # 높다. 상환일이 31일처럼 그 달에 없는 날짜일 수 있어서(11월은
+    # 30일까지), _nearest_payment_day_gap이 그 달의 마지막 날로 보정해서
+    # 비교한다. payment_day를 등록 안 한 대출도 똑같이 후보에서 뺀다.
+    matches = [
+        l for l in matches
+        if l["payment_day"] and _nearest_payment_day_gap(l["payment_day"], occurred_date) <= 3
+    ]
     if len(matches) != 1:
         return False
     _mark_loan_paid_from_inbox(conn, matches[0]["id"], inbox_id, item["amount"])
