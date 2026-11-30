@@ -1786,15 +1786,24 @@ def _mark_loan_paid_from_inbox(conn, loan_id, inbox_id, amount=None):
     있다(실제로 한 번 그렇게 틀렸음 - 등록값 기준으로 계산했다가 분할
     입금된 금액을 전체 월상환액인 것처럼 잘못 처리한 적 있음). 알림 금액이
     이자도 못 채우면(그만큼도 못 미치는 분할 입금 등) 원금은 안 줄이고
-    금액만 기록한다."""
+    금액만 기록한다.
+
+    알림에 금액이 아예 안 찍힌 경우(amount=None)는 체크박스만 켜고
+    끝낸다 - 등록된 월상환액을 "실제 확인된 금액"인 것처럼 내역에
+    기록하면, 이 함수가 막으려는 바로 그 문제(추정치를 실제 결제로
+    둔갑시키는 것)를 그대로 저지르게 된다(실제로 만기일시상환 대출에서
+    매달 바뀌는 실이자 대신 등록값이 "알림 자동확인"으로 둔갑해 기록된
+    사고가 재현됨)."""
     conn.execute(
         "UPDATE loans SET paid_check_month = ? WHERE id = ?",
         (current_year_month(), loan_id),
     )
     conn.execute("UPDATE inbox_items SET status = 'no_benefit', card_id = NULL WHERE id = ?", (inbox_id,))
+    if amount is None:
+        return
     loan = conn.execute("SELECT * FROM loans WHERE id = ?", (loan_id,)).fetchone()
     inbox_item = conn.execute("SELECT occurred_at FROM inbox_items WHERE id = ?", (inbox_id,)).fetchone()
-    paid_amount = amount if amount is not None else (loan["monthly_payment"] or 0)
+    paid_amount = amount
     paid_at = (inbox_item["occurred_at"] or "")[:10] if inbox_item and inbox_item["occurred_at"] else date.today().isoformat()
     rtype = loan["repayment_type"] or ""
     balance = loan["current_balance"] or 0
