@@ -6847,50 +6847,32 @@ def _restore_lost_sobang_payment():
         conn.close()
 
 
-def _fix_amortizing_type_spelling_balance():
-    """원금이 줄어드는 상환방식인지 판단하는 조건이 "거치식원금균등분할"
-    처럼 띄어쓰기/밑줄 없는 표기만 정확히 맞춰서 보고 있었다. "KB국민카드
-    개인사업자대출"처럼 "거치식_원리금균등"(밑줄 들어간 표기)을 쓰는
-    대출은 이 조건에 전혀 안 걸려서, "알림 자동확인"으로 상환이 몇 달치
-    쌓여도 잔액이 단 1원도 안 줄어들고 있었다(사용자가 직접 확인해준
-    사고 - 같은 잔액 5,135,613원이 새 상환 기록이 생긴 뒤에도 그대로
-    였음). 이제 _is_amortizing_repayment_type로 느슨하게 판단하도록
-    고쳤으니, 그 판단이 바뀌는(예전엔 "아니오"였는데 지금은 "예"인)
-    대출만 골라서 처음부터 다시 계산한다.
-
-    사용자가 "+기록"으로 은행 명세 그대로 적어넣은 내역이나 계좌 캡처로
-    복원한 내역은 공식으로 추정한 값보다 항상 더 정확하므로 덮어쓰지
-    않는다 - 그 내역이 나오면 그 저장된 잔액을 그대로 믿고 그 다음부터
-    다시 계산을 이어간다."""
+def _restore_underscore_type_loan_balance():
+    """어제 "거치식_원리금균등"(밑줄 표기)을 못 알아보던 버그를 고치면서,
+    과거 내역을 "원금에서 상환 기록에 있는 것만 빼면 현재 잔액"이라고
+    잘못 가정하고 처음부터 다시 계산해버렸다 - 그런데 KB국민카드
+    개인사업자대출의 5,135,613원은 상환 기록으로 추적되는 게 아니라
+    원래부터(등록 당시 이미 일부 상환된 상태로 입력했거나 등 상환
+    기록 밖의 경로로) 그 값이었다. 그 결과 원금(10,000,000원) 기준으로
+    처음부터 다시 계산해버리면서 기존 값을 지워버린 사고가 났다(사용자가
+    직접 확인해줌: "원래 잔액을 아예 무시하고... 등록된 내역에 있는
+    것만 차감"). 과거 잔액을 추정으로 다시 만들어내는 건 위험하니,
+    사용자가 마지막으로 확인해준 그 값(5,135,613원)으로 되돌리기만
+    한다 - 더 이상 과거 잔액을 역산하지 않는다."""
     conn = get_conn()
     try:
-        loans = conn.execute("SELECT * FROM loans").fetchall()
-        fixed_loans = 0
-        for loan in loans:
-            rtype = loan["repayment_type"] or ""
-            old_check = rtype in ("원리금균등분할상환", "거치식원금균등분할", "원금균등상환")
-            new_check = _is_amortizing_repayment_type(rtype)
-            if not (new_check and not old_check):
-                continue
-            rate = loan["interest_rate"] or 0
-            payments = conn.execute(
-                "SELECT * FROM loan_payments WHERE loan_id = ? ORDER BY paid_at ASC, id ASC",
+        loan = conn.execute(
+            "SELECT id, current_balance FROM loans WHERE name LIKE '%KB국민카드%개인사업자대출%'"
+        ).fetchone()
+        if not loan:
+            return
+        if loan["current_balance"] != 5135613:
+            conn.execute("UPDATE loans SET current_balance = 5135613 WHERE id = ?", (loan["id"],))
+            conn.execute(
+                "UPDATE loan_payments SET balance_after = 5135613 WHERE loan_id = ? AND memo = '알림 자동확인'",
                 (loan["id"],),
-            ).fetchall()
-            balance = loan["principal"] or 0
-            for p in payments:
-                if p["memo"] == "알림 자동확인" and balance > 0 and rate > 0:
-                    interest = round(balance * rate / 100 / 12)
-                    principal = max(0, min(balance, p["amount"] - interest))
-                    balance -= principal
-                    conn.execute("UPDATE loan_payments SET balance_after = ? WHERE id = ?", (balance, p["id"]))
-                else:
-                    balance = p["balance_after"]
-            conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (balance, loan["id"]))
-            fixed_loans += 1
-        if fixed_loans:
+            )
             conn.commit()
-            print(f"[밑줄 표기 거치식 대출 잔액 재계산] {fixed_loans}건")
     except BaseException as e:
         _reraise_if_fatal(e)
     finally:
@@ -6912,8 +6894,10 @@ def _fix_amount_implausible_auto_payments():
     말이 안 되는 금액인 것만 골라서 지운다(사용자가 직접 "+기록"으로
     입력한 내역이나 계좌 캡처로 복원한 내역은 memo가 달라서 안 건드림).
     지우는 김에 원본 알림도 "받은 알림" 큐로 돌려보내서(카드 결제 알림
-    대신 다른 대출 상환이었을 수도 있으니 완전히 버리지 않음), 남은
-    진짜 내역들로 잔액을 처음부터 다시 계산한다."""
+    대신 다른 대출 상환이었을 수도 있으니 완전히 버리지 않음), 남아있는
+    기록 중 가장 최근 것의 잔액으로 현재 잔액을 맞춘다(원금 기준으로
+    처음부터 다시 계산하지 않음 - 그러면 상환 기록 밖에서 반영된 기존
+    잔액을 잃어버린다)."""
     conn = get_conn()
     try:
         loans = conn.execute("SELECT * FROM loans").fetchall()
@@ -6944,19 +6928,20 @@ def _fix_amount_implausible_auto_payments():
                         (p["source_inbox_id"],),
                     )
                 conn.execute("DELETE FROM loan_payments WHERE id = ?", (p["id"],))
-            rtype = loan["repayment_type"] or ""
-            rate = loan["interest_rate"] or 0
-            balance = loan["principal"] or 0
-            remaining = conn.execute(
-                "SELECT * FROM loan_payments WHERE loan_id = ? ORDER BY paid_at ASC, id ASC",
+            # 남은 내역들을 원금 기준으로 처음부터 다시 계산하면 안 된다 -
+            # 등록 당시 이미 일부 상환된 상태로 입력했거나 상환 기록 밖의
+            # 경로로 잔액이 줄어있는 대출은, 원금에서 상환 기록만 빼는
+            # 방식으로 재계산하면 그 사전 조정분을 통째로 잃어버린다
+            # (실제로 KB국민카드 개인사업자대출에서 이렇게 기존 잔액을
+            # 지워버린 사고가 났음). 남아있는 기록 중 가장 최근 것의
+            # 잔액을 그대로 쓴다 - delete_loan_payment 라우트가 상환
+            # 기록 하나를 지울 때 쓰는 것과 똑같은, 이미 안전하다고
+            # 검증된 방식이다.
+            latest = conn.execute(
+                "SELECT balance_after FROM loan_payments WHERE loan_id = ? ORDER BY paid_at DESC, id DESC LIMIT 1",
                 (loan["id"],),
-            ).fetchall()
-            for p in remaining:
-                if _is_amortizing_repayment_type(rtype) and balance > 0 and rate > 0:
-                    interest = round(balance * rate / 100 / 12)
-                    principal = max(0, min(balance, p["amount"] - interest))
-                    balance -= principal
-                conn.execute("UPDATE loan_payments SET balance_after = ? WHERE id = ?", (balance, p["id"]))
+            ).fetchone()
+            balance = latest["balance_after"] if latest else (loan["principal"] or 0)
             conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (balance, loan["id"]))
             still_paid = conn.execute(
                 "SELECT 1 FROM loan_payments WHERE loan_id = ? AND substr(paid_at, 1, 7) = ?",
@@ -7077,7 +7062,7 @@ _retry_unassigned_loan_attachments()
 _retry_medical_no_benefit_items()
 _fix_online_japhwa_overcredit()
 _merge_duplicate_loan_withdrawal_accounts()
-_fix_amortizing_type_spelling_balance()
+_restore_underscore_type_loan_balance()
 _restore_lost_sobang_payment()
 _dedupe_monthly_payments_to_known_real_amount()
 _dedupe_auto_confirmed_loan_payments()
