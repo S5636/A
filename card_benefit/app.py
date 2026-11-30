@@ -6598,6 +6598,53 @@ def _retry_auto_match_all_pending():
         conn.close()
 
 
+def _dedupe_monthly_payments_to_known_real_amount():
+    """메리츠화재 보험계약대출과 신한카드(할부금융) 일반사업자가 같은
+    통장(IBK개인 375-050140-02-016)을 쓰는데, 그 통장에서 나간 전혀
+    무관한 다른 거래들이 등록된 월상환액의 20% 오차 범위 안에 우연히
+    들어가서 같은 달에 "알림 자동확인"으로 여러 건 같이 잡혀있었다
+    (메리츠화재 11월에 7,326/6,000/6,663원 세 건, 신한카드(할부금융)
+    11월에 428,170/430,000/500,000원 세 건 - 한 달에 한 번만 내는
+    대출인데 며칠 사이로 금액이 다 다른 게 세 번 찍힌 건 말이 안 됨).
+    둘 다 전에 사용자가 실제 알림으로 직접 확인해준 진짜 금액이 있다
+    (_loan_amount_matches 주석에도 적혀있음: 메리츠화재=7,326원,
+    신한카드(할부금융)=430,000원이 아니라 428,170원 - 430,000원은
+    등록값과 정확히 똑같아서 오히려 "금액 없으면 등록값으로 대체"했던
+    예전 버그의 흔적일 가능성이 큼). 그 금액만 남기고 나머지는 지운다."""
+    conn = get_conn()
+    try:
+        targets = [
+            ("%메리츠화재%보험계약대출%", "2026-11", 7326),
+            ("%신한카드%할부금융%일반사업자%", "2026-11", 428170),
+        ]
+        removed = 0
+        for name_like, ym, keep_amount in targets:
+            loan = conn.execute("SELECT id FROM loans WHERE name LIKE ?", (name_like,)).fetchone()
+            if not loan:
+                continue
+            extras = conn.execute(
+                "SELECT * FROM loan_payments WHERE loan_id = ? AND memo = '알림 자동확인' "
+                "AND substr(paid_at, 1, 7) = ? AND amount != ?",
+                (loan["id"], ym, keep_amount),
+            ).fetchall()
+            for e in extras:
+                if e["source_inbox_id"]:
+                    conn.execute(
+                        "UPDATE inbox_items SET status = 'pending', card_id = NULL "
+                        "WHERE id = ? AND status = 'no_benefit'",
+                        (e["source_inbox_id"],),
+                    )
+                conn.execute("DELETE FROM loan_payments WHERE id = ?", (e["id"],))
+                removed += 1
+        if removed:
+            conn.commit()
+            print(f"[같은 통장 공유로 겹친 월별 상환 정리] {removed}건 제거")
+    except BaseException as e:
+        _reraise_if_fatal(e)
+    finally:
+        conn.close()
+
+
 def _dedupe_auto_confirmed_loan_payments():
     """"알림 자동확인"으로 들어온 결제가 같은 대출에 같은 날짜·같은 금액
     으로 두 건 이상 남아있으면(알림이 두 번 들어와서 각각 독립적으로
@@ -6856,6 +6903,7 @@ _retry_medical_no_benefit_items()
 _fix_online_japhwa_overcredit()
 _merge_duplicate_loan_withdrawal_accounts()
 _restore_lost_sobang_payment()
+_dedupe_monthly_payments_to_known_real_amount()
 _dedupe_auto_confirmed_loan_payments()
 _fix_amount_implausible_auto_payments()
 _reopen_amountless_loan_account_matches()
