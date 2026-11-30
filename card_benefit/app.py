@@ -6868,6 +6868,31 @@ def _restore_lost_sobang_payment():
         conn.close()
 
 
+def _restore_quarterly_sobang_real_balance():
+    """사용자가 은행 앱 "계좌상세정보" 화면을 직접 캡처해서 확인해준
+    진짜 잔액으로 맞춘다(소상공인시장진흥기금, 당초대출금 30,000,000원,
+    계좌 522316-01-383560, 신규일 2023-01-31, 만기일 2028-01-20 -
+    15회차 납입, 대출잔액 17,750,000원). loan_payments에는 그동안의
+    분기별 상환 날짜/금액을 정확히 모르니 내역을 꾸며내지 않고, 은행이
+    알려준 현재 잔액 하나만 그대로 반영한다 - 추측으로 내역을 만들면
+    또 틀릴 수 있으니 하지 않는다."""
+    conn = get_conn()
+    try:
+        loan = conn.execute(
+            "SELECT id, current_balance FROM loans "
+            "WHERE principal = 30000000 AND withdrawal_account LIKE '%522301-01-395776%'"
+        ).fetchone()
+        if not loan:
+            return
+        if loan["current_balance"] != 17750000:
+            conn.execute("UPDATE loans SET current_balance = 17750000 WHERE id = ?", (loan["id"],))
+            conn.commit()
+    except BaseException as e:
+        _reraise_if_fatal(e)
+    finally:
+        conn.close()
+
+
 def _remove_misplaced_quarterly_sobang_payment():
     """IBK사업자/KB국민은행 사업 통장을 같이 쓰는 다른 대출들과 똑같은
     문제가 이번엔 세 번째 대출을 쳤다 - 30,000,000원짜리 분기납(1,4,7,10월)
@@ -7151,6 +7176,7 @@ _retry_auto_match_all_pending()
 _restore_underscore_type_loan_balance()
 _restore_lost_sobang_payment()
 _remove_misplaced_quarterly_sobang_payment()
+_restore_quarterly_sobang_real_balance()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5050))
