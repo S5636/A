@@ -709,6 +709,13 @@ def set_setting(conn, key, value):
 
 
 _AMOUNT_RE = re.compile(r"([\d][\d,]*)\s*원")
+# KB국민은행 계좌 출금 알림처럼 "167,714 잔액84"같이 금액 뒤에 "원"을 아예
+# 안 붙이는 은행도 있다("[출금] 327,860원 ... 잔액 2,141원"처럼 "원"을 붙이는
+# 은행도 있어서 통일돼있지 않음). "원"이 없으면 그냥 금액을 못 뽑고
+# amount=None으로 빠지는데, 이러면 대출 매칭 때 "그 대출 계좌라도 금액이
+# 등록값과 안 맞으면 매칭 안 함" 안전장치에 걸려서 매칭 자체가 안 된다
+# - "원" 매칭이 실패하면 "숫자 바로 뒤에 잔액"이 오는 모양도 금액으로 본다.
+_AMOUNT_BEFORE_BALANCE_RE = re.compile(r"([\d][\d,]*)\s*잔액")
 _LAST4_RE = re.compile(r"\(([\d*]{4})\)")
 _ISSUER_HINTS = [
     "신한카드", "KB국민카드", "국민카드", "삼성카드", "현대카드", "롯데카드", "하나카드",
@@ -740,7 +747,7 @@ def parse_notification(text: str) -> dict:
     text = text or ""
 
     amount = None
-    m = _AMOUNT_RE.search(text)
+    m = _AMOUNT_RE.search(text) or _AMOUNT_BEFORE_BALANCE_RE.search(text)
     if m:
         try:
             amount = float(m.group(1).replace(",", ""))
