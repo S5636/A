@@ -6570,6 +6570,75 @@ def _retry_auto_match_all_pending():
         conn.close()
 
 
+def _fix_amount_implausible_auto_payments():
+    """오늘 "계좌가 맞아도 금액이 등록된 월상환액과 터무니없이 다르면
+    매칭하지 않는다"는 안전장치를 추가하기 전까지는, 출금계좌 하나만
+    보고 금액은 전혀 안 따져서 매칭했다. 그 계좌가 이 대출 전용이 아니라
+    평소에도 쓰는 사업자 입출금 통장이면(실제로 소상공인시장진흥기금
+    대출이 IBK사업자 통장과 같은 계좌를 쓰고 있었고, 그 통장에서 나간
+    125원/1,278원/8,025원 같은 전혀 무관한 소액 출금들이 전부 이 대출의
+    "당월 상환 76,180원"인 것처럼 기록돼 잔액이 틀어진 게 실제로
+    재현됨), 이미 이렇게 잘못 기록된 과거 내역이 그대로 남아있다.
+
+    "알림 자동확인"으로 기록된 내역 중, 지금 안전장치와 똑같은 기준
+    (_loan_amount_matches)으로 다시 봤을 때 그 대출의 등록된 월상환액과
+    말이 안 되는 금액인 것만 골라서 지운다(사용자가 직접 "+기록"으로
+    입력한 내역이나 계좌 캡처로 복원한 내역은 memo가 달라서 안 건드림).
+    지우는 김에 원본 알림도 "받은 알림" 큐로 돌려보내서(카드 결제 알림
+    대신 다른 대출 상환이었을 수도 있으니 완전히 버리지 않음), 남은
+    진짜 내역들로 잔액을 처음부터 다시 계산한다."""
+    conn = get_conn()
+    try:
+        loans = conn.execute(
+            "SELECT * FROM loans WHERE monthly_payment IS NOT NULL AND monthly_payment != 0"
+        ).fetchall()
+        total_fixed = 0
+        for loan in loans:
+            payments = conn.execute(
+                "SELECT * FROM loan_payments WHERE loan_id = ? ORDER BY paid_at ASC, id ASC",
+                (loan["id"],),
+            ).fetchall()
+            bad = [p for p in payments if p["memo"] == "알림 자동확인" and not _loan_amount_matches(loan, p["amount"])]
+            if not bad:
+                continue
+            for p in bad:
+                if p["source_inbox_id"]:
+                    conn.execute(
+                        "UPDATE inbox_items SET status = 'pending', card_id = NULL "
+                        "WHERE id = ? AND status = 'no_benefit'",
+                        (p["source_inbox_id"],),
+                    )
+                conn.execute("DELETE FROM loan_payments WHERE id = ?", (p["id"],))
+            rtype = loan["repayment_type"] or ""
+            rate = loan["interest_rate"] or 0
+            balance = loan["principal"] or 0
+            remaining = conn.execute(
+                "SELECT * FROM loan_payments WHERE loan_id = ? ORDER BY paid_at ASC, id ASC",
+                (loan["id"],),
+            ).fetchall()
+            for p in remaining:
+                if rtype in ("원리금균등분할상환", "거치식원금균등분할", "원금균등상환") and balance > 0 and rate > 0:
+                    interest = round(balance * rate / 100 / 12)
+                    principal = max(0, min(balance, p["amount"] - interest))
+                    balance -= principal
+                conn.execute("UPDATE loan_payments SET balance_after = ? WHERE id = ?", (balance, p["id"]))
+            conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (balance, loan["id"]))
+            still_paid = conn.execute(
+                "SELECT 1 FROM loan_payments WHERE loan_id = ? AND substr(paid_at, 1, 7) = ?",
+                (loan["id"], current_year_month()),
+            ).fetchone()
+            if not still_paid:
+                conn.execute("UPDATE loans SET paid_check_month = '' WHERE id = ?", (loan["id"],))
+            total_fixed += len(bad)
+            print(f"[계좌 공유로 인한 오매칭 정리] 대출 id={loan['id']}({loan['name']}) {len(bad)}건 제거, 잔액 재계산")
+        if total_fixed:
+            conn.commit()
+    except BaseException as e:
+        _reraise_if_fatal(e)
+    finally:
+        conn.close()
+
+
 def _reopen_amountless_loan_account_matches():
     """parse_notification()의 금액 정규식이 "숫자+원" 모양만 찾다가
     KB국민은행 계좌 출금 알림("167,714 잔액84"처럼 금액 뒤에 "원"이
@@ -6673,6 +6742,7 @@ _retry_unassigned_loan_attachments()
 _retry_medical_no_benefit_items()
 _fix_online_japhwa_overcredit()
 _merge_duplicate_loan_withdrawal_accounts()
+_fix_amount_implausible_auto_payments()
 _reopen_amountless_loan_account_matches()
 _retry_auto_match_all_pending()
 
