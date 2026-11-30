@@ -6869,20 +6869,33 @@ def _remove_misplaced_quarterly_sobang_payment():
     분기납 달도 아님)에 전혀 무관한 79,236원(2026-11-16)이 "알림
     자동확인"으로 잘못 들어갔다(사용자가 캡처로 직접 확인해줌). 이
     금액은 2,650,000원짜리 다른 소상공인시장진흥기금 대출 것이지 이
-    대출 것이 아니다. 원금균등 대출인데 balance_after가 원금 그대로인
-    것도 비정상 신호라 같이 확인해서 지운다."""
+    대출 것이 아니다.
+
+    처음 고칠 때 이 건 하나만 지우고 잔액을 원금(30,000,000원)으로
+    그냥 박아넣었는데, 이 대출은 3개월마다 200만원씩 갚아온 대출이라
+    원금 그대로일 수가 없다 - 실제로 있었을 다른 진짜 분기 상환
+    기록들을 확인도 안 하고 그 위에 틀린 숫자를 덮어쓴 사고였다(사용자가
+    직접 지적함). 이제 이 건 하나만 지우고, 남아있는 다른 기록이
+    있으면 그중 가장 최근 것의 잔액을 쓰고 없으면 원금을 쓴다 -
+    _fix_amount_implausible_auto_payments와 똑같은, 이미 안전하다고
+    검증된 방식이다."""
     conn = get_conn()
     try:
-        conn.execute(
-            "DELETE FROM loan_payments WHERE loan_id IN "
-            "(SELECT id FROM loans WHERE principal = 30000000 AND withdrawal_account LIKE '%522301-01-395776%') "
-            "AND paid_at = '2026-11-16' AND amount = 79236"
-        )
-        conn.execute(
-            "UPDATE loans SET current_balance = 30000000 "
-            "WHERE principal = 30000000 AND withdrawal_account LIKE '%522301-01-395776%' "
-            "AND current_balance != 30000000"
-        )
+        loans = conn.execute(
+            "SELECT id, principal FROM loans "
+            "WHERE principal = 30000000 AND withdrawal_account LIKE '%522301-01-395776%'"
+        ).fetchall()
+        for loan in loans:
+            conn.execute(
+                "DELETE FROM loan_payments WHERE loan_id = ? AND paid_at = '2026-11-16' AND amount = 79236",
+                (loan["id"],),
+            )
+            latest = conn.execute(
+                "SELECT balance_after FROM loan_payments WHERE loan_id = ? ORDER BY paid_at DESC, id DESC LIMIT 1",
+                (loan["id"],),
+            ).fetchone()
+            balance = latest["balance_after"] if latest else loan["principal"]
+            conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (balance, loan["id"]))
         conn.commit()
     except BaseException as e:
         _reraise_if_fatal(e)
