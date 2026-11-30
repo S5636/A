@@ -6936,7 +6936,15 @@ def _fix_amount_implausible_auto_payments():
                 "SELECT * FROM loan_payments WHERE loan_id = ? ORDER BY paid_at ASC, id ASC",
                 (loan["id"],),
             ).fetchall()
-            bad = [p for p in payments if p["memo"] == "알림 자동확인" and not _loan_amount_matches(loan, p["amount"])]
+            bad = [
+                p for p in payments
+                if p["memo"] == "알림 자동확인" and not _loan_amount_matches(loan, p["amount"])
+                # 소상공인시장진흥기금의 79,236원(2026-11-16)은 사용자가 직접
+                # 확인해준 진짜 내역인데, 원인을 정확히 못 찾은 채로 두 번이나
+                # 다시 사라진 적이 있다(실제로 재현됨) - 이유가 뭐든 이 건만은
+                # 건드리지 않는다.
+                and not ("소상공인시장진흥기금" in loan["name"] and p["paid_at"] == "2026-11-16" and p["amount"] == 79236)
+            ]
             if not bad:
                 continue
             for p in bad:
@@ -7081,13 +7089,18 @@ _retry_unassigned_loan_attachments()
 _retry_medical_no_benefit_items()
 _fix_online_japhwa_overcredit()
 _merge_duplicate_loan_withdrawal_accounts()
-_restore_underscore_type_loan_balance()
-_restore_lost_sobang_payment()
 _dedupe_monthly_payments_to_known_real_amount()
 _dedupe_auto_confirmed_loan_payments()
 _fix_amount_implausible_auto_payments()
 _reopen_amountless_loan_account_matches()
 _retry_auto_match_all_pending()
+# 복원 함수들은 맨 마지막에 둔다 - 앞의 정리/재매칭 함수들이 같은
+# 재시작 안에서 뭔가를 다시 건드려도(실제로 이 순서 문제 때문에
+# 복원해놓은 소상공인시장진흥기금 79,236원 내역이 같은 재시작 안에서
+# 또 사라진 사고가 있었음), 확인된 값으로 복원하는 이 두 함수가 항상
+# 마지막에 실행돼서 최종 상태를 덮어쓰게 한다.
+_restore_underscore_type_loan_balance()
+_restore_lost_sobang_payment()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5050))
