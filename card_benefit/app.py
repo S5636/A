@@ -5547,16 +5547,22 @@ def _build_loan_payment_audit_text():
             lines.append("  (공유 계좌 없음)")
 
         lines.append("")
-        lines.append("## 밑줄(_) 들어간 상환방식 표기를 쓰는 대출 - 잔액이 맞는지 직접 확인 필요")
-        lines.append("   (예전엔 이 표기를 원금 안 줄어드는 걸로 잘못 봤던 버그가 있었음 -")
-        lines.append("    KB국민카드 개인사업자대출/신한카드(할부금융) 일반사업자는 복원 완료,")
-        lines.append("    그 외에 여기 나오는 대출은 잔액이 맞는지 화면에서 직접 봐주세요)")
-        underscore_found = False
+        lines.append("## 예전 \"원금 줄어드는 방식인지\" 판단 버그에 걸렸을 수 있는 대출")
+        lines.append("   (옛 코드는 \"원리금균등분할상환\"/\"거치식원금균등분할\"/\"원금균등상환\" 이 세")
+        lines.append("    글자 그대로만 인정했다 - \"거치식_원리금균등\"처럼 밑줄 들어간 표기뿐")
+        lines.append("    아니라 \"원금균등\"처럼 끝 글자가 다른 표기도 여기 안 걸려서 똑같이")
+        lines.append("    당했다(실제로 재현됨). 아래 전부가 그 사고의 후보 - 밑줄 여부와 무관하게")
+        lines.append("    _is_amortizing_repayment_type(새 판정)은 '예'인데 옛 세 글자와는 정확히")
+        lines.append("    안 맞는 표기를 다 모았다. 복원 완료된 것 말고는 상환 내역이 실제와")
+        lines.append("    맞는지 화면에서 직접 확인 필요)")
+        old_amortizing_literals = ("원리금균등분할상환", "거치식원금균등분할", "원금균등상환")
+        affected_found = False
         for l in loans:
-            if "_" in (l["repayment_type"] or ""):
-                underscore_found = True
-                lines.append(f"  - {l['name']} (상환방식={l['repayment_type']}, 현재잔액={l['current_balance']:,.0f}원)")
-        if not underscore_found:
+            rtype = l["repayment_type"] or ""
+            if _is_amortizing_repayment_type(rtype) and rtype not in old_amortizing_literals:
+                affected_found = True
+                lines.append(f"  - {l['name']} (상환방식={rtype!r}, 현재잔액={l['current_balance']:,.0f}원)")
+        if not affected_found:
             lines.append("  (없음)")
 
         lines.append("")
