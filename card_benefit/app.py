@@ -6632,6 +6632,49 @@ def _dedupe_auto_confirmed_loan_payments():
         conn.close()
 
 
+def _restore_lost_sobang_payment():
+    """소상공인시장진흥기금 대출은 monthly_payment가 비어있었던 탓에
+    _fix_amount_implausible_auto_payments가 모든 "알림 자동확인" 내역을
+    - 유일하게 진짜였던 79,236원(2026-11-16)짜리까지 - 전부 지워버린
+    사고가 실제로 있었다(사용자가 캡처로 직접 확인해줌: 사고 직전엔
+    79,236원 → 잔액 2,576,285원이 남아있었음). monthly_payment 빈 대출을
+    그 함수가 건드리지 않게 고쳤지만, 이미 지워진 그 한 건은 되살아나지
+    않으므로 그 값 그대로 복원한다. (loan_id, paid_at, amount) 조합으로
+    이미 있으면 다시 안 넣어서 여러 번 실행해도 안전함(멱등)."""
+    conn = get_conn()
+    try:
+        loan = conn.execute(
+            "SELECT * FROM loans WHERE name LIKE '%소상공인시장진흥기금%'"
+        ).fetchone()
+        if not loan:
+            return
+        exists = conn.execute(
+            "SELECT 1 FROM loan_payments WHERE loan_id = ? AND paid_at = ? AND amount = ?",
+            (loan["id"], "2026-11-16", 79236),
+        ).fetchone()
+        if exists:
+            return
+        rtype = loan["repayment_type"] or ""
+        rate = loan["interest_rate"] or 0
+        balance = loan["principal"] or 0
+        if rtype in ("원리금균등분할상환", "거치식원금균등분할", "원금균등상환") and balance > 0 and rate > 0:
+            interest = round(balance * rate / 100 / 12)
+            principal = max(0, min(balance, 79236 - interest))
+            balance_after = balance - principal
+        else:
+            balance_after = balance
+        conn.execute(
+            "INSERT INTO loan_payments (loan_id, paid_at, amount, balance_after, memo) VALUES (?, ?, ?, ?, ?)",
+            (loan["id"], "2026-11-16", 79236, balance_after, "알림 자동확인"),
+        )
+        conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (balance_after, loan["id"]))
+        conn.commit()
+    except BaseException as e:
+        _reraise_if_fatal(e)
+    finally:
+        conn.close()
+
+
 def _fix_amount_implausible_auto_payments():
     """오늘 "계좌가 맞아도 금액이 등록된 월상환액과 터무니없이 다르면
     매칭하지 않는다"는 안전장치를 추가하기 전까지는, 출금계좌 하나만
@@ -6651,11 +6694,19 @@ def _fix_amount_implausible_auto_payments():
     진짜 내역들로 잔액을 처음부터 다시 계산한다."""
     conn = get_conn()
     try:
-        loans = conn.execute(
-            "SELECT * FROM loans WHERE monthly_payment IS NOT NULL AND monthly_payment != 0"
-        ).fetchall()
+        loans = conn.execute("SELECT * FROM loans").fetchall()
         total_fixed = 0
         for loan in loans:
+            # monthly_payment가 비어있으면(빈 문자열 포함 - SQLite에서
+            # TEXT ''는 INTEGER 0과 저장 형식이 달라 "!= 0" 비교로는
+            # 안 걸러짐) _loan_amount_matches가 모든 금액에 대해 무조건
+            # False를 준다. 그러면 진짜 상환 내역까지 전부 "말이 안 되는
+            # 금액"으로 오판해서 싹 다 지워버리는 사고가 난다(실제로
+            # 재현됨 - 월상환액을 안 넣어둔 대출의 유일하게 진짜였던
+            # 내역까지 같이 지워짐). 판단할 근거 자체가 없는 대출은
+            # 아예 건드리지 않는다.
+            if not loan["monthly_payment"]:
+                continue
             payments = conn.execute(
                 "SELECT * FROM loan_payments WHERE loan_id = ? ORDER BY paid_at ASC, id ASC",
                 (loan["id"],),
@@ -6804,6 +6855,7 @@ _retry_unassigned_loan_attachments()
 _retry_medical_no_benefit_items()
 _fix_online_japhwa_overcredit()
 _merge_duplicate_loan_withdrawal_accounts()
+_restore_lost_sobang_payment()
 _dedupe_auto_confirmed_loan_payments()
 _fix_amount_implausible_auto_payments()
 _reopen_amountless_loan_account_matches()
