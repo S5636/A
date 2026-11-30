@@ -1891,10 +1891,28 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     def _account_match_score(registered, digits):
         if registered in text or digits in text_digits:
             return 100
+        best = None
         for n in range(9, 3, -1):
             if len(digits) > n and digits[-n:] in text_digits:
-                return n
-        return None
+                best = n
+                break
+        # KB국민은행처럼 "457-21-1***-193"같이 한 구간(1466) 안에서 앞자리
+        # 일부(1)만 보여주고 나머지(466)만 "*"로 가리는 은행도 있다. 이
+        # 경우 "*"를 그냥 지워버리면(위 text_digits처럼) 가려진 자릿수만큼
+        # 뒷자리가 앞으로 밀려서 등록된 계좌의 진짜 뒷자리와 더 이상 안
+        # 맞아떨어진다(예: "6193"이 알림에 안 나타나게 됨) - 실제로 이렇게
+        # 매칭 실패가 재현됨. "*" 한 글자를 숫자 한 자리의 자리표시자로
+        # 보고, 가려진 자리까지 자리를 맞춰서(와일드카드로) 등록된
+        # 계좌번호와 대조한다.
+        for raw in re.findall(r"[0-9*xX●○]{2,}(?:-[0-9*xX●○]{2,}){1,}", text):
+            cleaned = raw.replace("-", "")
+            revealed = sum(1 for c in cleaned if c.isdigit())
+            if revealed < 4 or (best is not None and revealed <= best):
+                continue
+            pattern = "".join(re.escape(c) if c.isdigit() else "." for c in cleaned)
+            if re.search(pattern, digits):
+                best = revealed
+        return best
 
     scored = []
     for l in loans:
@@ -1917,6 +1935,15 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
             narrowed = [l for l in matches if (l["repayment_type"] or "") != "만기일시상환"]
             if len(narrowed) == 1:
                 matches = narrowed
+    if len(matches) > 1:
+        # 계좌가 같아서 둘 이상 남았는데 상환방식 문구로도 안 좁혀지면,
+        # 금액으로 한 번 더 좁힌다 - 같은 통장에서 서로 다른 대출(예:
+        # KB카드대출/IBK사업자대출)이 같이 빠질 때, 엉뚱한 대출의 잔액을
+        # 건드리는 사고를 막기 위함(등록된 월상환액과 안 맞는 금액이면
+        # 그 대출이 맞다고 볼 근거가 없음).
+        narrowed = [l for l in matches if _loan_amount_matches(l, item["amount"])]
+        if len(narrowed) == 1:
+            matches = narrowed
     if len(matches) != 1:
         return False
     _mark_loan_paid_from_inbox(conn, matches[0]["id"], inbox_id, item["amount"])
