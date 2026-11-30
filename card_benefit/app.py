@@ -1912,7 +1912,7 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     봐주지 않는다 - 계좌/문구로 특정되는 가장 확실한 매칭이라 제일
     먼저 시도한다."""
     item = conn.execute(
-        "SELECT * FROM inbox_items WHERE id = ? AND status = 'pending'", (inbox_id,)
+        "SELECT * FROM inbox_items WHERE id = ? AND status = 'pending' AND automatch_excluded = 0", (inbox_id,)
     ).fetchone()
     if not item:
         return False
@@ -2105,7 +2105,7 @@ def _try_auto_match_loan_amount_date(conn, inbox_id):
     둘 다 있어야) 허용한다. 일반 카드결제는 "할부"만 쓰지 이 업종명
     자체는 절대 안 쓴다."""
     item = conn.execute(
-        "SELECT * FROM inbox_items WHERE id = ? AND status = 'pending'", (inbox_id,)
+        "SELECT * FROM inbox_items WHERE id = ? AND status = 'pending' AND automatch_excluded = 0", (inbox_id,)
     ).fetchone()
     if not item or not item["amount"]:
         return False
@@ -6731,8 +6731,16 @@ def _dedupe_monthly_payments_to_known_real_amount():
             ).fetchall()
             for e in extras:
                 if e["source_inbox_id"]:
+                    # 그냥 'pending'으로만 돌려놓으면, 바로 다음 줄에서 돌아가는
+                    # _retry_auto_match_all_pending()이 같은 알림을 다시 집어서
+                    # 계좌·금액·날짜가 여전히 이 대출 허용범위 안이라(원래
+                    # 이래서 잘못 잡혔던 거라) 즉시 재매칭 → 지운 중복이 같은
+                    # 재시작 안에서 바로 다시 생기는 사고가 났다(실제로 재현됨
+                    # - 지운다고 해놓고 서버 재시작해도 그대로 남아있었음).
+                    # automatch_excluded를 같이 켜서, 사람이 큐에서 직접
+                    # 확인하기 전까지는 자동매칭 대상에서 완전히 빼둔다.
                     conn.execute(
-                        "UPDATE inbox_items SET status = 'pending', card_id = NULL "
+                        "UPDATE inbox_items SET status = 'pending', card_id = NULL, automatch_excluded = 1 "
                         "WHERE id = ? AND status = 'no_benefit'",
                         (e["source_inbox_id"],),
                     )
