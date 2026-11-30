@@ -1787,6 +1787,21 @@ def _nearest_payment_day_gap(payment_day, occurred_date):
     return best
 
 
+def _is_amortizing_repayment_type(rtype):
+    """상환할 때마다 원금이 줄어드는 방식인지 본다. "거치식원금균등분할"
+    처럼 띄어쓰기/밑줄 없이 붙여 쓴 표기와 "거치식_원리금균등"처럼 밑줄로
+    이어붙인 표기가 같이 쓰이고 있어서("거치식_원리금균등"은 원래
+    리스트에 없어서 실제로 이 대출의 상환 기록이 몇 달째 잔액을 전혀
+    안 줄이고 있었음 - 사용자가 직접 확인해준 사고), 밑줄/공백을 지운
+    뒤 "원리금균등"이나 "원금균등"이 들어있는지로 느슨하게 본다. 이자만
+    내고 원금은 그대로인 "만기일시상환"만 확실히 빼고 나머지는 전부
+    원금이 줄어드는 방식으로 본다."""
+    norm = (rtype or "").replace("_", "").replace(" ", "")
+    if norm == "만기일시상환":
+        return False
+    return "원리금균등" in norm or "원금균등" in norm
+
+
 def _mark_loan_paid_from_inbox(conn, loan_id, inbox_id, amount=None):
     """대출 상환 알림이 자동매칭되면, 그 달 "당월 상환 금액" 체크만 켜고
     끝내던 걸 수정 - 실제 알림으로 확인된 결제니까 "내역"(loan_payments)에도
@@ -1848,7 +1863,7 @@ def _mark_loan_paid_from_inbox(conn, loan_id, inbox_id, amount=None):
     rtype = loan["repayment_type"] or ""
     balance = loan["current_balance"] or 0
     rate = loan["interest_rate"] or 0
-    if rtype in ("원리금균등분할상환", "거치식원금균등분할", "원금균등상환") and balance > 0 and rate > 0:
+    if _is_amortizing_repayment_type(rtype) and balance > 0 and rate > 0:
         interest = round(balance * rate / 100 / 12)
         principal = max(0, min(balance, paid_amount - interest))
         balance_after = balance - principal
@@ -6814,7 +6829,7 @@ def _restore_lost_sobang_payment():
         rtype = loan["repayment_type"] or ""
         rate = loan["interest_rate"] or 0
         balance = loan["principal"] or 0
-        if rtype in ("원리금균등분할상환", "거치식원금균등분할", "원금균등상환") and balance > 0 and rate > 0:
+        if _is_amortizing_repayment_type(rtype) and balance > 0 and rate > 0:
             interest = round(balance * rate / 100 / 12)
             principal = max(0, min(balance, 79236 - interest))
             balance_after = balance - principal
@@ -6826,6 +6841,56 @@ def _restore_lost_sobang_payment():
         )
         conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (balance_after, loan["id"]))
         conn.commit()
+    except BaseException as e:
+        _reraise_if_fatal(e)
+    finally:
+        conn.close()
+
+
+def _fix_amortizing_type_spelling_balance():
+    """원금이 줄어드는 상환방식인지 판단하는 조건이 "거치식원금균등분할"
+    처럼 띄어쓰기/밑줄 없는 표기만 정확히 맞춰서 보고 있었다. "KB국민카드
+    개인사업자대출"처럼 "거치식_원리금균등"(밑줄 들어간 표기)을 쓰는
+    대출은 이 조건에 전혀 안 걸려서, "알림 자동확인"으로 상환이 몇 달치
+    쌓여도 잔액이 단 1원도 안 줄어들고 있었다(사용자가 직접 확인해준
+    사고 - 같은 잔액 5,135,613원이 새 상환 기록이 생긴 뒤에도 그대로
+    였음). 이제 _is_amortizing_repayment_type로 느슨하게 판단하도록
+    고쳤으니, 그 판단이 바뀌는(예전엔 "아니오"였는데 지금은 "예"인)
+    대출만 골라서 처음부터 다시 계산한다.
+
+    사용자가 "+기록"으로 은행 명세 그대로 적어넣은 내역이나 계좌 캡처로
+    복원한 내역은 공식으로 추정한 값보다 항상 더 정확하므로 덮어쓰지
+    않는다 - 그 내역이 나오면 그 저장된 잔액을 그대로 믿고 그 다음부터
+    다시 계산을 이어간다."""
+    conn = get_conn()
+    try:
+        loans = conn.execute("SELECT * FROM loans").fetchall()
+        fixed_loans = 0
+        for loan in loans:
+            rtype = loan["repayment_type"] or ""
+            old_check = rtype in ("원리금균등분할상환", "거치식원금균등분할", "원금균등상환")
+            new_check = _is_amortizing_repayment_type(rtype)
+            if not (new_check and not old_check):
+                continue
+            rate = loan["interest_rate"] or 0
+            payments = conn.execute(
+                "SELECT * FROM loan_payments WHERE loan_id = ? ORDER BY paid_at ASC, id ASC",
+                (loan["id"],),
+            ).fetchall()
+            balance = loan["principal"] or 0
+            for p in payments:
+                if p["memo"] == "알림 자동확인" and balance > 0 and rate > 0:
+                    interest = round(balance * rate / 100 / 12)
+                    principal = max(0, min(balance, p["amount"] - interest))
+                    balance -= principal
+                    conn.execute("UPDATE loan_payments SET balance_after = ? WHERE id = ?", (balance, p["id"]))
+                else:
+                    balance = p["balance_after"]
+            conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (balance, loan["id"]))
+            fixed_loans += 1
+        if fixed_loans:
+            conn.commit()
+            print(f"[밑줄 표기 거치식 대출 잔액 재계산] {fixed_loans}건")
     except BaseException as e:
         _reraise_if_fatal(e)
     finally:
@@ -6887,7 +6952,7 @@ def _fix_amount_implausible_auto_payments():
                 (loan["id"],),
             ).fetchall()
             for p in remaining:
-                if rtype in ("원리금균등분할상환", "거치식원금균등분할", "원금균등상환") and balance > 0 and rate > 0:
+                if _is_amortizing_repayment_type(rtype) and balance > 0 and rate > 0:
                     interest = round(balance * rate / 100 / 12)
                     principal = max(0, min(balance, p["amount"] - interest))
                     balance -= principal
@@ -7012,6 +7077,7 @@ _retry_unassigned_loan_attachments()
 _retry_medical_no_benefit_items()
 _fix_online_japhwa_overcredit()
 _merge_duplicate_loan_withdrawal_accounts()
+_fix_amortizing_type_spelling_balance()
 _restore_lost_sobang_payment()
 _dedupe_monthly_payments_to_known_real_amount()
 _dedupe_auto_confirmed_loan_payments()
