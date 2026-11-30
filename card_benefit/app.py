@@ -5480,6 +5480,91 @@ def _build_loan_diag_text():
     return text
 
 
+def _build_loan_payment_audit_text():
+    """사용자가 캡처를 하나씩 보내줘야만 발견되던 "날짜·금액·계좌" 기준
+    오매칭 신호를, 등록된 대출 전체에 대해 한 번에 뽑아서 보여준다 -
+    한 건씩 찾아서 알려달라고 할 게 아니라 전체를 먼저 점검해서
+    보고해야 한다는 지적을 반영함. 다음 네 가지를 본다:
+    1) 계좌(끝 6자리)를 공유하는 대출끼리 - 공유 계좌에서 나간 무관한
+       거래가 서로한테 오매칭될 위험이 있는 조합을 먼저 보여준다.
+    2) "알림 자동확인" 내역이 한 달에 두 건 이상인 대출 - 한 달에 한
+       번만 내는 게 정상인데 여러 건이면 그 자체가 오매칭 신호다.
+    3) 금액이 등록된 월상환액과 정확히 일치하는 내역 - 예전 "금액 없으면
+       등록값으로 대체" 버그의 흔적일 수 있어 의심.
+    4) 월상환액 허용범위(_loan_amount_matches)를 벗어나는 금액, 또는
+       월상환액 자체가 비어있어 애초에 검증이 안 되는 대출."""
+    conn = get_conn()
+    try:
+        loans = conn.execute("SELECT * FROM loans ORDER BY sort_order ASC, id ASC").fetchall()
+        lines = ["[대출 상환 내역 전체 점검]"]
+
+        lines.append("")
+        lines.append("## 계좌(끝 6자리) 공유 현황 - 같은 통장을 쓰는 대출끼리 오매칭 위험")
+        groups = {}
+        for l in loans:
+            for field in ("withdrawal_account", "memo"):
+                digits = _account_digits(l[field])
+                if len(digits) >= 6:
+                    groups.setdefault(digits[-6:], set()).add(l["name"])
+        shared_found = False
+        for digits, names in groups.items():
+            if len(names) > 1:
+                shared_found = True
+                lines.append(f"  ...{digits}: {', '.join(sorted(names))}")
+        if not shared_found:
+            lines.append("  (공유 계좌 없음)")
+
+        lines.append("")
+        lines.append("## 대출별 '알림 자동확인' 내역 이상 신호")
+        any_issue = False
+        for l in loans:
+            payments = conn.execute(
+                "SELECT * FROM loan_payments WHERE loan_id = ? AND memo = '알림 자동확인' "
+                "ORDER BY paid_at ASC, id ASC",
+                (l["id"],),
+            ).fetchall()
+            if not payments:
+                continue
+            issues = []
+            if not l["monthly_payment"]:
+                issues.append("월상환액이 비어있어 금액 검증 자체가 안 됨(계좌·날짜만으로 매칭된 내역일 수 있음)")
+            else:
+                by_month = {}
+                for p in payments:
+                    by_month.setdefault(p["paid_at"][:7], []).append(p)
+                for ym, plist in by_month.items():
+                    if len(plist) > 1:
+                        detail = ", ".join(f"{p['paid_at']} {p['amount']:,.0f}원" for p in plist)
+                        issues.append(f"{ym}에 {len(plist)}건 - 한 달에 하나여야 하는데 여러 건: {detail}")
+                for p in payments:
+                    if p["amount"] == l["monthly_payment"]:
+                        issues.append(
+                            f"{p['paid_at']} {p['amount']:,.0f}원 - 등록 월상환액과 정확히 일치(의심 - 과거 버그 흔적일 수 있음)"
+                        )
+                    elif not _loan_amount_matches(l, p["amount"]):
+                        issues.append(
+                            f"{p['paid_at']} {p['amount']:,.0f}원 - 등록 월상환액({l['monthly_payment']:,.0f}원) 허용범위 밖"
+                        )
+            if issues:
+                any_issue = True
+                lines.append(f"- {l['name']} (출금계좌={l['withdrawal_account'] or '(없음)'}, 월상환액={l['monthly_payment'] or '(없음)'})")
+                for i in issues:
+                    lines.append(f"    - {i}")
+        if not any_issue:
+            lines.append("(이상 신호 없음)")
+        return "\n".join(lines)
+    finally:
+        conn.close()
+
+
+@app.route("/api/export/loan-payment-audit.txt")
+def export_loan_payment_audit():
+    resp = make_response(_build_loan_payment_audit_text())
+    resp.headers["Content-Type"] = "text/plain; charset=utf-8"
+    resp.headers["Content-Disposition"] = 'attachment; filename="loan_payment_audit.txt"'
+    return resp
+
+
 @app.route("/api/export/loan-diag.txt")
 def export_loan_diag():
     resp = make_response(_build_loan_diag_text())
