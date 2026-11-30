@@ -1851,14 +1851,22 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     바로 빠져나가는 대출 원리금 자동이체 알림은, 혜택을 받을 수 있는
     거래가 아니라서 혜택배정 큐에 남아있을 이유가 없다. "통장"이 들어간
     알림(계좌 거래 알림의 특징적인 표현 - 카드 결제 알림과 구분하기 위함)
-    에서만 시도하고, 등록된 대출의 출금계좌가 알림 문구에 들어있는 경우가
-    정확히 하나뿐이면 그 대출로 매칭한다(금액이 아예 안 찍히는 계좌 알림도
-    처리 가능). 출금계좌가 같아서(같은 통장에서 여러 대출이 같이 빠지는
-    경우, 예: 케이뱅크 대출 2개가 같은 듀얼K통장에서 빠짐) 후보가 둘 이상
-    나오면, 알림 문구의 "이자상환"/"원리금상환"/"원금상환" 표현으로 대출 종류
+    에서만 시도하고, 등록된 대출의 출금계좌(withdrawal_account 칸 또는
+    memo 칸에 적어둔 계좌)가 알림 문구에 들어있는 경우가 정확히 하나뿐이면
+    그 대출로 매칭한다(금액이 아예 안 찍히는 계좌 알림도 처리 가능).
+    출금계좌가 같아서(같은 통장에서 여러 대출이 같이 빠지는 경우, 예:
+    케이뱅크 대출 2개가 같은 듀얼K통장에서 빠짐) 후보가 둘 이상 나오면,
+    알림 문구의 "이자상환"/"원리금상환"/"원금상환" 표현으로 대출 종류
     (만기일시=이자만 나감 / 원리금균등 등=원금+이자 같이 나감)를 구분해서
-    한 번 더 좁힌다. 계좌/문구로 특정되는 가장 확실한 매칭이라 제일 먼저
-    시도한다."""
+    한 번 더 좁힌다.
+
+    계좌가 이 대출 전용이 아니라 평소에도 쓰는 입출금 통장일 수 있어서,
+    계좌만으로는 그 통장에서 나가는 전혀 무관한 거래까지 다 이 대출
+    상환으로 잘못 기록할 위험이 있다. 그래서 계좌 일치에 더해, 등록된
+    월상환액(있으면)과 금액이 크게 다르지 않은지, 등록된 매월 상환일
+    (있으면)과 알림 날짜가 ±3일 안인지도 같이 확인해서, 셋 다(계좌·금액·
+    날짜) 맞아야 최종 매칭한다 - 계좌/문구로 특정되는 가장 확실한 매칭이라
+    제일 먼저 시도한다."""
     item = conn.execute(
         "SELECT * FROM inbox_items WHERE id = ? AND status = 'pending'", (inbox_id,)
     ).fetchone()
@@ -1875,7 +1883,7 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     if _is_loan_reminder_text(text):
         return False
     loans = conn.execute(
-        "SELECT * FROM loans WHERE withdrawal_account != ''"
+        "SELECT * FROM loans WHERE withdrawal_account != '' OR memo != ''"
     ).fetchall()
     # 우리은행처럼 "1002-254-781***계좌"같이 계좌번호를 하이픈으로 끊어서
     # 찍는 은행도 있다. 등록해둔 출금계좌 숫자가 하이픈 때문에 원문에서
@@ -1898,7 +1906,11 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     # 맞고 다른 대출은 우연히 뒷 4자리만 맞았다면, 5자리까지 맞은 쪽만
     # 진짜로 보고 4자리 우연의 일치는 무시한다.
     def _account_match_score(registered, digits):
-        if registered in text or digits in text_digits:
+        # 메모에 짧은 숫자(날짜, 상환일 메모 등)만 적혀 있을 수도 있다 -
+        # 그런 짧은 숫자는 알림 아무 데나 우연히 나타날 수밖에 없어서,
+        # 최소 4자리는 돼야 "계좌번호"로 보고 비교한다(아래 뒷자리 비교
+        # 루프의 최소 자릿수 4와 동일한 기준).
+        if len(digits) >= 4 and (registered in text or digits in text_digits):
             return 100
         best = None
         for n in range(9, 3, -1):
@@ -1925,12 +1937,20 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
 
     scored = []
     for l in loans:
-        digits = _account_digits(l["withdrawal_account"])
-        if not digits:
-            continue
-        score = _account_match_score(l["withdrawal_account"], digits)
-        if score is not None:
-            scored.append((l, score))
+        # 계좌번호를 "출금계좌" 칸이 아니라 "메모"에 적어둔 대출도 있다
+        # (예: 메모 "국민은행 522316-01-383403" - 은행이 알림에 이 번호를
+        # 끝자리만 자른 채로 같이 보내주는 경우). 두 칸 다 확인해서 더
+        # 구체적으로(더 길게) 맞는 쪽 점수를 쓴다.
+        loan_best = None
+        for field in ("withdrawal_account", "memo"):
+            digits = _account_digits(l[field])
+            if not digits:
+                continue
+            score = _account_match_score(l[field], digits)
+            if score is not None and (loan_best is None or score > loan_best):
+                loan_best = score
+        if loan_best is not None:
+            scored.append((l, loan_best))
     matches = []
     if scored:
         best = max(s for _, s in scored)
@@ -1962,6 +1982,19 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     # 그대로 둔다.
     if item["amount"] is not None:
         matches = [l for l in matches if not l["monthly_payment"] or _loan_amount_matches(l, item["amount"])]
+    # 날짜도 같이 본다 - 계좌/금액이 맞아떨어져도 그 대출의 상환일과
+    # 동떨어진 날짜면 같은 통장에서 나간 별개의 거래일 가능성이 높다.
+    # 상환일이 31일처럼 그 달에 없는 날짜일 수 있어서(11월은 30일까지),
+    # _nearest_payment_day_gap이 그 달의 마지막 날로 보정해서 비교한다.
+    try:
+        occurred_date = date.fromisoformat((item["occurred_at"] or "")[:10])
+    except ValueError:
+        occurred_date = None
+    if occurred_date is not None:
+        matches = [
+            l for l in matches
+            if not l["payment_day"] or _nearest_payment_day_gap(l["payment_day"], occurred_date) <= 3
+        ]
     if len(matches) != 1:
         return False
     _mark_loan_paid_from_inbox(conn, matches[0]["id"], inbox_id, item["amount"])
