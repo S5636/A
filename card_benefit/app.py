@@ -1793,18 +1793,41 @@ def _mark_loan_paid_from_inbox(conn, loan_id, inbox_id, amount=None):
     기록하면, 이 함수가 막으려는 바로 그 문제(추정치를 실제 결제로
     둔갑시키는 것)를 그대로 저지르게 된다(실제로 만기일시상환 대출에서
     매달 바뀌는 실이자 대신 등록값이 "알림 자동확인"으로 둔갑해 기록된
-    사고가 재현됨)."""
+    사고가 재현됨).
+
+    체크박스("당월 상환")에 찍는 월은 지금 실제 달력 날짜(오늘)가 아니라
+    이 알림이 가리키는 결제 달이어야 한다 - 11월 알림이 서버 재시작 등의
+    이유로 12월에야 뒤늦게 매칭되면, current_year_month()로 찍어서는
+    "12월 상환 완료"로 잘못 표시돼버린다(실제로는 11월분이 뒤늦게
+    확인된 것일 뿐 12월분은 아직 아무것도 안 낸 상태). 이미 더 최근
+    달까지 확인돼 있으면 뒤늦은 과거 알림 때문에 되돌아가지 않도록
+    더 나중 달만 남긴다(문자열 "YYYY-MM"은 그대로 비교해도 순서가 맞음).
+
+    같은 결제가 알림을 두 번(알림 전달 앱 중복 전송, 알림 문구가 살짝
+    바뀌며 다시 뜨는 경우 등) 받아서 inbox_items가 두 건으로 따로
+    들어오면, 둘 다 독립적으로 여기 매칭돼서 내역이 중복으로 남을 수
+    있다(실제로 재현됨 - 삭제해도 그 알림이 다시 받은 알림 큐로
+    돌아갔다가 또 매칭되면서 똑같이 다시 생겼음). 같은 대출에 같은
+    날짜·같은 금액의 "알림 자동확인" 내역이 이미 있으면 또 넣지
+    않는다."""
+    loan = conn.execute("SELECT * FROM loans WHERE id = ?", (loan_id,)).fetchone()
+    inbox_item = conn.execute("SELECT occurred_at FROM inbox_items WHERE id = ?", (inbox_id,)).fetchone()
+    paid_at = (inbox_item["occurred_at"] or "")[:10] if inbox_item and inbox_item["occurred_at"] else date.today().isoformat()
+    paid_month = paid_at[:7]
     conn.execute(
-        "UPDATE loans SET paid_check_month = ? WHERE id = ?",
-        (current_year_month(), loan_id),
+        "UPDATE loans SET paid_check_month = ? WHERE id = ? AND (paid_check_month IS NULL OR paid_check_month < ?)",
+        (paid_month, loan_id, paid_month),
     )
     conn.execute("UPDATE inbox_items SET status = 'no_benefit', card_id = NULL WHERE id = ?", (inbox_id,))
     if amount is None:
         return
-    loan = conn.execute("SELECT * FROM loans WHERE id = ?", (loan_id,)).fetchone()
-    inbox_item = conn.execute("SELECT occurred_at FROM inbox_items WHERE id = ?", (inbox_id,)).fetchone()
     paid_amount = amount
-    paid_at = (inbox_item["occurred_at"] or "")[:10] if inbox_item and inbox_item["occurred_at"] else date.today().isoformat()
+    dup = conn.execute(
+        "SELECT 1 FROM loan_payments WHERE loan_id = ? AND paid_at = ? AND amount = ? AND memo = '알림 자동확인'",
+        (loan_id, paid_at, paid_amount),
+    ).fetchone()
+    if dup:
+        return
     rtype = loan["repayment_type"] or ""
     balance = loan["current_balance"] or 0
     rate = loan["interest_rate"] or 0
@@ -6575,6 +6598,40 @@ def _retry_auto_match_all_pending():
         conn.close()
 
 
+def _dedupe_auto_confirmed_loan_payments():
+    """"알림 자동확인"으로 들어온 결제가 같은 대출에 같은 날짜·같은 금액
+    으로 두 건 이상 남아있으면(알림이 두 번 들어와서 각각 독립적으로
+    매칭됐던 경우 - 실제로 재현됨, 하나를 지워도 그 알림이 다시 받은
+    알림 큐로 돌아갔다가 또 매칭되면서 계속 다시 생겼었음) 하나만 남기고
+    지운다. 이제 _mark_loan_paid_from_inbox가 넣기 전에 직접 확인해서
+    새로 중복이 생기진 않지만, 이미 들어가 있던 과거 중복은 안 지워지니
+    여기서 한 번 정리한다."""
+    conn = get_conn()
+    try:
+        dupes = conn.execute(
+            """SELECT loan_id, paid_at, amount, COUNT(*) AS cnt, MIN(id) AS keep_id
+               FROM loan_payments WHERE memo = '알림 자동확인'
+               GROUP BY loan_id, paid_at, amount HAVING COUNT(*) > 1"""
+        ).fetchall()
+        removed = 0
+        for d in dupes:
+            extras = conn.execute(
+                "SELECT id FROM loan_payments WHERE loan_id = ? AND paid_at = ? AND amount = ? "
+                "AND memo = '알림 자동확인' AND id != ?",
+                (d["loan_id"], d["paid_at"], d["amount"], d["keep_id"]),
+            ).fetchall()
+            for e in extras:
+                conn.execute("DELETE FROM loan_payments WHERE id = ?", (e["id"],))
+                removed += 1
+        if removed:
+            conn.commit()
+            print(f"[중복 상환 내역 정리] {removed}건 제거")
+    except BaseException as e:
+        _reraise_if_fatal(e)
+    finally:
+        conn.close()
+
+
 def _fix_amount_implausible_auto_payments():
     """오늘 "계좌가 맞아도 금액이 등록된 월상환액과 터무니없이 다르면
     매칭하지 않는다"는 안전장치를 추가하기 전까지는, 출금계좌 하나만
@@ -6747,6 +6804,7 @@ _retry_unassigned_loan_attachments()
 _retry_medical_no_benefit_items()
 _fix_online_japhwa_overcredit()
 _merge_duplicate_loan_withdrawal_accounts()
+_dedupe_auto_confirmed_loan_payments()
 _fix_amount_implausible_auto_payments()
 _reopen_amountless_loan_account_matches()
 _retry_auto_match_all_pending()
