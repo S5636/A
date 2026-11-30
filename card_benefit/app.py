@@ -1953,6 +1953,15 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
         narrowed = [l for l in matches if _loan_amount_matches(l, item["amount"])]
         if len(narrowed) == 1:
             matches = narrowed
+    # 등록해둔 출금계좌가 이 대출 전용이 아니라 평소에도 쓰는 입출금
+    # 통장일 수 있다 - 그 통장에서 나가는 돈이면 금액/용도 상관없이 전부
+    # 이 대출 상환으로 기록해버리면, 공과금·카드값 등 전혀 무관한 출금도
+    # 이 대출 잔액을 건드리게 된다. 계좌가 맞아도 등록된 월상환액과 금액이
+    # 터무니없이 다르면(허용폭은 _loan_amount_matches와 동일) 매칭하지
+    # 않는다 - 월상환액을 아직 등록 안 한 대출은 판단할 근거가 없으니
+    # 그대로 둔다.
+    if item["amount"] is not None:
+        matches = [l for l in matches if not l["monthly_payment"] or _loan_amount_matches(l, item["amount"])]
     if len(matches) != 1:
         return False
     _mark_loan_paid_from_inbox(conn, matches[0]["id"], inbox_id, item["amount"])
