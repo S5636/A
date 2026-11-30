@@ -6862,6 +6862,34 @@ def _restore_lost_sobang_payment():
         conn.close()
 
 
+def _remove_misplaced_quarterly_sobang_payment():
+    """IBK사업자/KB국민은행 사업 통장을 같이 쓰는 다른 대출들과 똑같은
+    문제가 이번엔 세 번째 대출을 쳤다 - 30,000,000원짜리 분기납(1,4,7,10월)
+    소상공인시장진흥기금 대출(KB국민은행 사업 522301-01-395776, 11월은
+    분기납 달도 아님)에 전혀 무관한 79,236원(2026-11-16)이 "알림
+    자동확인"으로 잘못 들어갔다(사용자가 캡처로 직접 확인해줌). 이
+    금액은 2,650,000원짜리 다른 소상공인시장진흥기금 대출 것이지 이
+    대출 것이 아니다. 원금균등 대출인데 balance_after가 원금 그대로인
+    것도 비정상 신호라 같이 확인해서 지운다."""
+    conn = get_conn()
+    try:
+        conn.execute(
+            "DELETE FROM loan_payments WHERE loan_id IN "
+            "(SELECT id FROM loans WHERE principal = 30000000 AND withdrawal_account LIKE '%522301-01-395776%') "
+            "AND paid_at = '2026-11-16' AND amount = 79236"
+        )
+        conn.execute(
+            "UPDATE loans SET current_balance = 30000000 "
+            "WHERE principal = 30000000 AND withdrawal_account LIKE '%522301-01-395776%' "
+            "AND current_balance != 30000000"
+        )
+        conn.commit()
+    except BaseException as e:
+        _reraise_if_fatal(e)
+    finally:
+        conn.close()
+
+
 def _restore_underscore_type_loan_balance():
     """어제 "거치식_원리금균등"(밑줄 표기)을 못 알아보던 버그를 고치면서,
     과거 내역을 "원금에서 상환 기록에 있는 것만 빼면 현재 잔액"이라고
@@ -7103,6 +7131,7 @@ _retry_auto_match_all_pending()
 # 마지막에 실행돼서 최종 상태를 덮어쓰게 한다.
 _restore_underscore_type_loan_balance()
 _restore_lost_sobang_payment()
+_remove_misplaced_quarterly_sobang_payment()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5050))
