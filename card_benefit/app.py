@@ -1452,11 +1452,24 @@ def _try_auto_match(conn, inbox_id, fk_column, table, amount_column, name_column
         excluded = [m for m in rp["excluded_merchants"].split("\n") if m]
         return _merchant_base(item["merchant"]) in excluded
 
-    amount_matches = [
+    # last4_ok는 "둘 이상 후보 중 어느 카드로 결제된 건지" 가릴 때만 쓰는
+    # 보조 기준이어야 하는데, 처음부터 걸러내는 조건으로 들어가 있어서
+    # 금액이 유일하게 하나뿐이어도(결제수단을 바꿨거나, 등록해둔
+    # 카드/계좌가 이제 안 맞으면) last4만 다르면 매칭 자체가 아예
+    # 안 됐다(실제 사용자 지적: 카드를 "달달"로 등록해놔도 실제로는 다른
+    # 수단으로 결제되면 그 결제가 영영 안 잡혔음). 금액만으로 이미
+    # 후보가 하나로 좁혀지면 그게 맞는 거래라고 보고, last4는 후보가
+    # 둘 이상 남을 때만 그중 어느 쪽이 맞는지 가리는 데 쓴다.
+    amount_candidates = [
         rp for rp in active_rows
         if not is_variable_amount(rp) and rp[amount_column] == item["amount"]
-        and last4_ok(rp) and not merchant_excluded(rp)
+        and not merchant_excluded(rp)
     ]
+    amount_matches = amount_candidates
+    if len(amount_matches) > 1:
+        narrowed = [rp for rp in amount_matches if last4_ok(rp)]
+        if narrowed:
+            amount_matches = narrowed
     if len(amount_matches) > 1 and item["merchant"]:
         # 금액(+카드)까지 같은 게 두 개 이상이면(예: 서로 다른 구독 두 개가
         # 우연히 똑같이 9,900원인 경우 - "골프존"과 "카카오 골프"처럼), 가맹점명에
@@ -1494,11 +1507,15 @@ def _try_auto_match(conn, inbox_id, fk_column, table, amount_column, name_column
     merchant_lower = re.sub(r"[()\s]", "", item["merchant"].lower())
     name_matches = [
         rp for rp in active_rows
-        if last4_ok(rp) and not merchant_excluded(rp) and any(
+        if not merchant_excluded(rp) and any(
             tok.lower() in merchant_lower
             for tok in _safe_name_tokens(rp[name_column]) + _safe_name_tokens(rp["billing_alias"])
         )
     ]
+    if len(name_matches) > 1:
+        narrowed = [rp for rp in name_matches if last4_ok(rp)]
+        if narrowed:
+            name_matches = narrowed
     if len(name_matches) > 1:
         # 이름 토큰(3자 이상)까지 같은 게 두 개 이상이면(예: "한국전력
         # 101호"/"102호"가 둘 다 "한국전력"에서 걸림, last4도 없는 계좌
