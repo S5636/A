@@ -2914,6 +2914,15 @@
     alertsModal.classList.remove("open");
     assigningItem = item;
     document.getElementById("assign-raw-text").textContent = item.raw_text;
+    // "어떤 혜택에 쓴 결제인가요?"는 진짜 카드 결제 알림에나 맞는 질문이다.
+    // 대출 상환처럼 계좌에서 바로 빠져나가는 알림(자동매칭이 실패해서
+    // 여기까지 온 것들)에도 매번 똑같이 떠서, 카드 결제가 아닌 게 뻔히
+    // 보이는 알림에도 앵무새처럼 같은 질문을 반복한다는 지적을 받았다.
+    // 계좌 알림 특유의 단어가 있으면 그 알림에 맞는 질문으로 바꾼다.
+    const looksLikeAccountAlert = /통장|계좌|출금|잔액/.test(`${item.merchant || ""} ${item.raw_text || ""}`);
+    document.getElementById("assign-modal-title").textContent = looksLikeAccountAlert
+      ? "카드 결제가 아닐 수도 있는 알림입니다 - 어떻게 처리할까요?"
+      : "어떤 혜택에 쓴 결제인가요?";
     // "업종 직접 선택"은 모달을 열 때마다 "자동인식"으로 초기화한다 - 안
     // 그러면 이전에 다른 알림에서 수동으로 고른 업종이 그대로 남아있어서,
     // 이번 알림은 가맹점명으로 충분히 자동인식 가능한데도 엉뚱한 업종으로
@@ -2952,12 +2961,23 @@
   document.getElementById("assign-doubled").addEventListener("change", updateAssignChangeUI);
   document.getElementById("assign-category").addEventListener("change", updateAssignChangeUI);
 
-  document.getElementById("assign-cancel").addEventListener("click", () => assignModal.classList.remove("open"));
+  // 알림 목록(alertsModal)에서 항목 하나를 열면 openAssignModal이 그
+  // 목록 모달을 뒤로 숨겨놨었다(z-index 때문에 안 그러면 이 모달이 안
+  // 보였음) - 그런데 여기 네 버튼 전부 닫을 때 그 목록 모달을 다시 안
+  // 열어줘서, 큐를 하나씩 처리하려고 들어왔다가 아무 것도 안 바뀐
+  // "닫기"만 눌러도 큐 전체가 사라지고 메인 화면으로 튕겨나갔다. 넷 다
+  // 이 모달만 닫고 목록 모달로 돌아간다.
+  function closeAssignModalBackToList() {
+    assignModal.classList.remove("open");
+    alertsModal.classList.add("open");
+  }
+
+  document.getElementById("assign-cancel").addEventListener("click", closeAssignModalBackToList);
 
   document.getElementById("assign-discard").addEventListener("click", async () => {
     if (!confirm("이 알림을 휴지통으로 보낼까요? 휴지통에서 다시 복원할 수 있습니다. (광고 등 결제와 무관한 알림일 때)")) return;
     state = await api(`/api/inbox/${assigningItem.id}`, { method: "DELETE" });
-    assignModal.classList.remove("open");
+    closeAssignModalBackToList();
     render();
   });
 
@@ -2967,7 +2987,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ card_id: assignCardSelect.value || null }),
     });
-    assignModal.classList.remove("open");
+    closeAssignModalBackToList();
     render();
   });
 
@@ -2992,7 +3012,7 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    assignModal.classList.remove("open");
+    closeAssignModalBackToList();
     render();
   });
 
