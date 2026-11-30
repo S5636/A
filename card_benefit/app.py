@@ -5547,6 +5547,19 @@ def _build_loan_payment_audit_text():
             lines.append("  (공유 계좌 없음)")
 
         lines.append("")
+        lines.append("## 밑줄(_) 들어간 상환방식 표기를 쓰는 대출 - 잔액이 맞는지 직접 확인 필요")
+        lines.append("   (예전엔 이 표기를 원금 안 줄어드는 걸로 잘못 봤던 버그가 있었음 -")
+        lines.append("    KB국민카드 개인사업자대출/신한카드(할부금융) 일반사업자는 복원 완료,")
+        lines.append("    그 외에 여기 나오는 대출은 잔액이 맞는지 화면에서 직접 봐주세요)")
+        underscore_found = False
+        for l in loans:
+            if "_" in (l["repayment_type"] or ""):
+                underscore_found = True
+                lines.append(f"  - {l['name']} (상환방식={l['repayment_type']}, 현재잔액={l['current_balance']:,.0f}원)")
+        if not underscore_found:
+            lines.append("  (없음)")
+
+        lines.append("")
         lines.append("## 대출별 '알림 자동확인' 내역 이상 신호")
         any_issue = False
         for l in loans:
@@ -6850,29 +6863,35 @@ def _restore_lost_sobang_payment():
 def _restore_underscore_type_loan_balance():
     """어제 "거치식_원리금균등"(밑줄 표기)을 못 알아보던 버그를 고치면서,
     과거 내역을 "원금에서 상환 기록에 있는 것만 빼면 현재 잔액"이라고
-    잘못 가정하고 처음부터 다시 계산해버렸다 - 그런데 KB국민카드
-    개인사업자대출의 5,135,613원은 상환 기록으로 추적되는 게 아니라
-    원래부터(등록 당시 이미 일부 상환된 상태로 입력했거나 등 상환
-    기록 밖의 경로로) 그 값이었다. 그 결과 원금(10,000,000원) 기준으로
-    처음부터 다시 계산해버리면서 기존 값을 지워버린 사고가 났다(사용자가
-    직접 확인해줌: "원래 잔액을 아예 무시하고... 등록된 내역에 있는
-    것만 차감"). 과거 잔액을 추정으로 다시 만들어내는 건 위험하니,
-    사용자가 마지막으로 확인해준 그 값(5,135,613원)으로 되돌리기만
-    한다 - 더 이상 과거 잔액을 역산하지 않는다."""
+    잘못 가정하고 처음부터 다시 계산해버렸다 - 그런데 그 잔액은 상환
+    기록으로 추적되는 게 아니라 원래부터(등록 당시 이미 일부 상환된
+    상태로 입력했거나 등 상환 기록 밖의 경로로) 그 값이었다. 그 결과
+    원금 기준으로 처음부터 다시 계산해버리면서 기존 값을 지워버린
+    사고가 났다(사용자가 직접 확인해줌: "원래 잔액을 아예 무시하고...
+    등록된 내역에 있는 것만 차감"). 밑줄 표기를 쓰는 대출마다 똑같이
+    당했을 수 있어서(실제로 KB국민카드 개인사업자대출뿐 아니라
+    신한카드(할부금융) 일반사업자도 똑같이 4,048,192원에서 6,644,163원
+    으로 틀어진 게 확인됨), 사용자가 마지막으로 확인해준 값들로 전부
+    되돌린다 - 과거 잔액을 추정으로 다시 만들어내지 않는다."""
     conn = get_conn()
     try:
-        loan = conn.execute(
-            "SELECT id, current_balance FROM loans WHERE name LIKE '%KB국민카드%개인사업자대출%'"
-        ).fetchone()
-        if not loan:
-            return
-        if loan["current_balance"] != 5135613:
-            conn.execute("UPDATE loans SET current_balance = 5135613 WHERE id = ?", (loan["id"],))
-            conn.execute(
-                "UPDATE loan_payments SET balance_after = 5135613 WHERE loan_id = ? AND memo = '알림 자동확인'",
-                (loan["id"],),
-            )
-            conn.commit()
+        targets = [
+            ("%KB국민카드%개인사업자대출%", 5135613),
+            ("%신한카드%할부금융%일반사업자%", 4048192),
+        ]
+        for name_like, correct_balance in targets:
+            loan = conn.execute(
+                "SELECT id, current_balance FROM loans WHERE name LIKE ?", (name_like,)
+            ).fetchone()
+            if not loan:
+                continue
+            if loan["current_balance"] != correct_balance:
+                conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (correct_balance, loan["id"]))
+                conn.execute(
+                    "UPDATE loan_payments SET balance_after = ? WHERE loan_id = ? AND memo = '알림 자동확인'",
+                    (correct_balance, loan["id"]),
+                )
+                conn.commit()
     except BaseException as e:
         _reraise_if_fatal(e)
     finally:
