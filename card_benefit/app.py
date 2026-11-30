@@ -6534,6 +6534,57 @@ def _retry_auto_match_all_pending():
         conn.close()
 
 
+def _reopen_amountless_loan_account_matches():
+    """parse_notification()의 금액 정규식이 "숫자+원" 모양만 찾다가
+    KB국민은행 계좌 출금 알림("167,714 잔액84"처럼 금액 뒤에 "원"이
+    아예 안 붙는 형식)을 못 읽어서 amount=None으로 잘못 저장된 적이
+    있다. 그 상태에서 _try_auto_match_loan_account_text가 계좌/날짜만
+    보고 매칭에 성공하면, 금액을 기록할 수 없으니(amount가 없어서)
+    체크박스만 켜고 알림을 조용히 'no_benefit'으로 치워버렸다 - 사용자
+    입장에선 "알림은 없어졌는데 상환 내역엔 아무것도 안 남는" 사고로
+    보임(실제로 재현됨). "원" 없이도 금액을 읽게 고쳤으니, 그렇게 조용히
+    치워진 알림들을 다시 "받은 알림" 큐로 되돌려서 금액까지 제대로
+    매칭되게 한다.
+
+    사용자가 직접 카드를 골라서 "혜택 없음"을 누른 건들과 섞이면 안
+    된다 - 그 경로는 항상 card_id를 채워서 저장하니(코드에서 직접
+    확인), card_id가 NULL인 것만(=자동매칭 경로로만 이렇게 될 수 있음)
+    대상으로 하고, 휴지통으로 삭제된 것도 건드리지 않는다. 대출 상환
+    알림 특유의 단어가 없는 건(카드 결제 알림 등 전혀 다른 종류)도
+    건드리지 않는다."""
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT id, merchant, raw_text FROM inbox_items "
+            "WHERE status = 'no_benefit' AND amount IS NULL AND card_id IS NULL AND deleted_at IS NULL"
+        ).fetchall()
+        reopened = 0
+        for r in rows:
+            text = f"{r['merchant'] or ''} {r['raw_text'] or ''}"
+            if not any(k in text for k in ("통장", "계좌", "출금", "잔액")):
+                continue
+            already_recorded = conn.execute(
+                "SELECT 1 FROM loan_payments WHERE source_inbox_id = ?", (r["id"],)
+            ).fetchone()
+            if already_recorded:
+                continue
+            notif = parse_notification(text)
+            if notif["amount"] is None:
+                continue
+            conn.execute(
+                "UPDATE inbox_items SET status = 'pending', amount = ? WHERE id = ?",
+                (notif["amount"], r["id"]),
+            )
+            reopened += 1
+        if reopened:
+            conn.commit()
+            print(f"[금액 미인식 알림 복구] {reopened}건을 다시 받은 알림 큐로 되돌림")
+    except BaseException as e:
+        _reraise_if_fatal(e)
+    finally:
+        conn.close()
+
+
 def _merge_duplicate_loan_withdrawal_accounts():
     """출금계좌가 대출마다 계좌번호 없는 라벨("IBK사업자"/"0042"/
     "토스뱅크" 등)과 일부만 적힌 번호가 섞여서 등록돼 있어, 실제로는
@@ -6586,6 +6637,7 @@ _retry_unassigned_loan_attachments()
 _retry_medical_no_benefit_items()
 _fix_online_japhwa_overcredit()
 _merge_duplicate_loan_withdrawal_accounts()
+_reopen_amountless_loan_account_matches()
 _retry_auto_match_all_pending()
 
 if __name__ == "__main__":
