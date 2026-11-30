@@ -602,7 +602,7 @@ def init_db():
                            VALUES (?, ?, ?, ?, ?)""",
                         (
                             kb_loan["id"], paid_at, amount, kb_loan_balance,
-                            "계좌 거래내역 캡처로 확인된 실제 상환 내역 복원(계좌문구 매칭 버그로 안 잡혀있던 내역)",
+                            "계좌 거래내역 캡처로 확인",
                         ),
                     )
 
@@ -675,9 +675,22 @@ def init_db():
                            VALUES (?, ?, ?, ?, ?)""",
                         (
                             kakao_biz_loan["id"], paid_at, amount, kakao_biz_loan["current_balance"],
-                            "은행 앱 캡처로 확인된 실제 이자상환 내역 복원(계좌문구 매칭 버그로 안 잡혀있던 내역)",
+                            "은행 앱 캡처로 확인된 이자상환",
                         ),
                     )
+
+        # 위 복원 당시 memo에 "왜 이게 빠져있었는지"까지 매번 길게
+        # 설명해서 넣어놨었는데, 사용자 입장에선 뻔히 아는 얘기를 내역
+        # 볼 때마다 반복해서 보여주는 게 거슬린다는 지적을 받았다 - 이미
+        # 심어진 옛 memo도 짧게 바꾼다.
+        conn.execute(
+            "UPDATE loan_payments SET memo = '계좌 거래내역 캡처로 확인' "
+            "WHERE memo = '계좌 거래내역 캡처로 확인된 실제 상환 내역 복원(계좌문구 매칭 버그로 안 잡혀있던 내역)'"
+        )
+        conn.execute(
+            "UPDATE loan_payments SET memo = '은행 앱 캡처로 확인된 이자상환' "
+            "WHERE memo = '은행 앱 캡처로 확인된 실제 이자상환 내역 복원(계좌문구 매칭 버그로 안 잡혀있던 내역)'"
+        )
 
         conn.commit()
     finally:
