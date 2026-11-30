@@ -5460,6 +5460,42 @@ def export_loan_diag():
     return resp
 
 
+def _build_inbox_account_diag_text():
+    """대출 계좌/금액/날짜 자동매칭이 실제로 왜 안 되는지(혹은 됐는데 흔적이
+    안 보이는지) 화면 캡처를 주고받으며 하나씩 추측하는 대신, 대출 상환
+    알림 특유의 단어("통장"/"계좌"/"출금"/"잔액")가 있는 받은 알림 전부의
+    현재 상태(status/amount/card_id)를 그대로 보여준다. card_id가 비어있는
+    'no_benefit'은 자동매칭 경로로만 그렇게 될 수 있다(사용자가 직접
+    "혜택 없음"을 누르면 항상 card_id가 채워짐)."""
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            """SELECT id, status, amount, card_id, merchant, raw_text, occurred_at, deleted_at
+               FROM inbox_items ORDER BY id DESC LIMIT 300"""
+        ).fetchall()
+        lines = ["[대출 계좌 알림 진단] 최근 300건 중 계좌 알림 특유 단어가 있는 것만"]
+        for r in rows:
+            text = f"{r['merchant'] or ''} {r['raw_text'] or ''}"
+            if not any(k in text for k in ("통장", "계좌", "출금", "잔액")):
+                continue
+            lines.append(
+                f"id={r['id']} status={r['status']} amount={r['amount']} card_id={r['card_id']} "
+                f"deleted_at={r['deleted_at'] or ''} occurred_at={r['occurred_at']}"
+            )
+            lines.append(f"  원문: {r['raw_text']!r}")
+        return "\n".join(lines)
+    finally:
+        conn.close()
+
+
+@app.route("/api/export/inbox-account-diag.txt")
+def export_inbox_account_diag():
+    resp = make_response(_build_inbox_account_diag_text())
+    resp.headers["Content-Type"] = "text/plain; charset=utf-8"
+    resp.headers["Content-Disposition"] = 'attachment; filename="inbox_account_diag.txt"'
+    return resp
+
+
 @app.route("/api/loans/diag")
 def loan_diag_json():
     """위와 같은 내용을 JSON으로 돌려준다 - 화면 안 "매칭 진단" 모달이 이걸
