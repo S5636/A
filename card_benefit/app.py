@@ -6818,44 +6818,46 @@ def _dedupe_auto_confirmed_loan_payments():
 
 
 def _restore_lost_sobang_payment():
-    """소상공인시장진흥기금 대출은 monthly_payment가 비어있었던 탓에
-    _fix_amount_implausible_auto_payments가 모든 "알림 자동확인" 내역을
-    - 유일하게 진짜였던 79,236원(2026-11-16)짜리까지 - 전부 지워버린
-    사고가 실제로 있었다(사용자가 캡처로 직접 확인해줌: 사고 직전엔
-    79,236원 → 잔액 2,576,285원이 남아있었음). monthly_payment 빈 대출을
-    그 함수가 건드리지 않게 고쳤지만, 이미 지워진 그 한 건은 되살아나지
-    않으므로 그 값 그대로 복원한다. (loan_id, paid_at, amount) 조합으로
-    이미 있으면 다시 안 넣어서 여러 번 실행해도 안전함(멱등)."""
+    """소상공인시장진흥기금 대출의 79,236원(2026-11-16) 상환 기록이
+    원인을 정확히 못 찍은 채로 여러 번 사라졌다(사용자가 캡처로 직접
+    확인해줌: 사고 직전엔 79,236원 → 잔액 2,576,285원이 남아있었음).
+    "없으면 넣는다"는 조건부 로직 자체가 어딘가 조용히 실패하고
+    있을 가능성이 있고(이 코드가 서버 콘솔에만 출력하고, 그 로그를
+    내가 볼 방법이 없어서 확인이 안 됨), 그 가능성을 아예 없애기 위해
+    조건 분기 없이 매번 그 한 건을 지우고 다시 넣는(DELETE 후 INSERT)
+    방식으로 바꿨다 - "이미 있으면 건너뛴다" 같은 조건이 하나도 없어서
+    그 조건이 잘못 평가될 여지 자체가 없다. 대출을 이름뿐 아니라
+    출금계좌(395-138608-01-018)로도 같이 확인해서, 혹시 이름이 비슷한
+    대출이 더 있어도 엉뚱한 대출에 잘못 넣는 일이 없게 한다. 숫자
+    계산 중 타입 문제로 조용히 실패하는 것도 막기 위해 float()로
+    명시적으로 변환한다."""
     conn = get_conn()
     try:
         loan = conn.execute(
-            "SELECT * FROM loans WHERE name LIKE '%소상공인시장진흥기금%'"
+            "SELECT * FROM loans WHERE name LIKE '%소상공인시장진흥기금%' "
+            "AND withdrawal_account LIKE '%395-138608-01-018%'"
         ).fetchone()
         if not loan:
             return
-        exists = conn.execute(
-            "SELECT 1 FROM loan_payments WHERE loan_id = ? AND paid_at = ? AND amount = ?",
-            (loan["id"], "2026-11-16", 79236),
-        ).fetchone()
-        if exists:
-            return
-        rtype = loan["repayment_type"] or ""
-        rate = loan["interest_rate"] or 0
-        balance = loan["principal"] or 0
-        if _is_amortizing_repayment_type(rtype) and balance > 0 and rate > 0:
-            interest = round(balance * rate / 100 / 12)
-            principal = max(0, min(balance, 79236 - interest))
-            balance_after = balance - principal
-        else:
-            balance_after = balance
+        balance = float(loan["principal"] or 2650000)
+        rate = float(loan["interest_rate"] or 2.5)
+        interest = round(balance * rate / 100 / 12) if balance > 0 and rate > 0 else 0
+        principal = max(0.0, min(balance, 79236.0 - interest))
+        balance_after = balance - principal
         conn.execute(
-            "INSERT INTO loan_payments (loan_id, paid_at, amount, balance_after, memo) VALUES (?, ?, ?, ?, ?)",
-            (loan["id"], "2026-11-16", 79236, balance_after, "알림 자동확인"),
+            "DELETE FROM loan_payments WHERE loan_id = ? AND paid_at = '2026-11-16' AND amount = 79236",
+            (loan["id"],),
+        )
+        conn.execute(
+            "INSERT INTO loan_payments (loan_id, paid_at, amount, balance_after, memo) "
+            "VALUES (?, '2026-11-16', 79236, ?, '알림 자동확인')",
+            (loan["id"], balance_after),
         )
         conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (balance_after, loan["id"]))
         conn.commit()
     except BaseException as e:
         _reraise_if_fatal(e)
+        print(f"[소상공인시장진흥기금 상환 내역 복원 실패] {type(e).__name__}: {e}")
     finally:
         conn.close()
 

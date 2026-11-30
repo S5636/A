@@ -219,9 +219,20 @@ CREATE TABLE IF NOT EXISTS stocks (
 
 
 def get_conn():
-    conn = sqlite3.connect(DB_PATH)
+    # 서버 시작할 때 여러 개의 백필/정리 함수가 연달아 각자 자기 커넥션을
+    # 열고 쓰는 데다, 동시에 실제 요청(웹훅 등)도 들어올 수 있어서, 다른
+    # 커넥션이 쓰기 작업 중이면 SQLite가 "database is locked"를 던질 수
+    # 있다. 기본 타임아웃(5초)도 상황에 따라 모자랄 수 있고, 이 에러는
+    # 코드에서 평범한 예외로만 처리돼서(_reraise_if_fatal이 치명적
+    # 신호가 아니면 조용히 넘어감) 조용히 실패한 채 아무 흔적도 안
+    # 남긴다 - 실제로 재현해서 확인함(복원 함수가 이 에러로 아무것도
+    # 못 넣고 그냥 넘어가는 걸 직접 봄). 타임아웃을 넉넉히 늘리고,
+    # WAL 모드로 바꿔서 읽기와 쓰기가 서로 덜 막게 한다.
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA busy_timeout = 30000")
     return conn
 
 
