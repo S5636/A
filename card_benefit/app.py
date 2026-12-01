@@ -1993,6 +1993,17 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
             if len(digits) > n and digits[-n:] in text_digits:
                 best = n
                 break
+        # KB국민은행 기업뱅킹처럼 "*"로 가리는 게 아니라 등록번호 뒷자리를
+        # 아예 통째로 잘라서 앞부분만 보여주는 경우도 있다(메모
+        # "522316-01-465947"인데 알림엔 "522316014659"만 나옴 - 뒤 2자리
+        # 통째로 없음, "*"로 가린 흔적조차 없어서 위 뒷자리 비교로도
+        # 위의 와일드카드 비교로도 못 잡음). 뒷자리 비교와 대칭으로,
+        # 등록번호 앞자리가 알림에 그대로 나오는지도 같이 본다.
+        if best is None:
+            for n in range(9, 3, -1):
+                if len(digits) > n and digits[:n] in text_digits:
+                    best = n
+                    break
         # KB국민은행처럼 "457-21-1***-193"같이 한 구간(1466) 안에서 앞자리
         # 일부(1)만 보여주고 나머지(466)만 "*"로 가리는 은행도 있다. 이
         # 경우 "*"를 그냥 지워버리면(위 text_digits처럼) 가려진 자릿수만큼
@@ -2093,12 +2104,23 @@ def _loan_amount_matches(loan, amount):
     적격대출: 등록값 596,429원인데 실제 알림은 596,600원, 171원 차이) -
     매달 같은 금액이 나가는 대출이라도 센트 단위까지 완전히 고정은
     아니다. 이 종류는 다른 대출과 헷갈릴 위험이 20%만큼 크지는 않으니
-    좁게(1% 또는 최소 1,000원 중 큰 쪽)만 넓힌다."""
+    좁게(1% 또는 최소 1,000원 중 큰 쪽)만 넓힌다.
+
+    "원금균등"(원리금균등이 아니라 원금만 균등 - 매달 내는 원금은
+    고정이고 이자가 잔액 따라 줄어서 총 납입액이 매달 조금씩 줄어드는
+    방식)은 애초에 설계상 매달 금액이 달라지는 구조라, 거치식/만기일시
+    상환과 똑같이 넓게 봐야 한다(실제로 기업일반운전자금대출에서 등록값
+    110,000원과 실제 알림 109,837원이 달에 따라 계속 달라질 수 있다고
+    사용자가 확인해줌) - "원리금균등"은 여기 안 걸리게 먼저 확인한다."""
     if not loan["monthly_payment"]:
         return False
     diff = abs(loan["monthly_payment"] - amount)
     rtype = loan["repayment_type"] or ""
-    if rtype == "만기일시상환" or rtype.startswith("거치식"):
+    if (
+        rtype == "만기일시상환"
+        or rtype.startswith("거치식")
+        or ("원금균등" in rtype and "원리금균등" not in rtype)
+    ):
         return diff <= max(1, loan["monthly_payment"] * 0.2)
     return diff <= max(1000, loan["monthly_payment"] * 0.01)
 
