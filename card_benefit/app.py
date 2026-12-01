@@ -2074,14 +2074,22 @@ def _loan_amount_matches(loan, amount):
     사업자금대출: 등록값 430,000원인데 실제 알림은 428,170원) - 거치
     기간 종료 여부와 무관하게 항상 변동 가능하다고 봐서 구분 안 하고
     같이 넓힌다. 등록값의 20%까지는 같은 결제로 본다(그 이상 벌어지면
-    다른 대출과 헷갈릴 위험이 커서 더는 안 봐줌)."""
+    다른 대출과 헷갈릴 위험이 커서 더는 안 봐줌).
+
+    "원리금균등분할상환"처럼 매달 고정액이 나가는 대출도 1원까지
+    똑같아야 한다고 봤는데, 실제로는 날짜 수 계산(윤년, 말일 조정 등)
+    으로 몇백 원씩 차이가 날 수 있다고 확인됨(IBK기업은행 금리고정형
+    적격대출: 등록값 596,429원인데 실제 알림은 596,600원, 171원 차이) -
+    매달 같은 금액이 나가는 대출이라도 센트 단위까지 완전히 고정은
+    아니다. 이 종류는 다른 대출과 헷갈릴 위험이 20%만큼 크지는 않으니
+    좁게(1% 또는 최소 1,000원 중 큰 쪽)만 넓힌다."""
     if not loan["monthly_payment"]:
         return False
     diff = abs(loan["monthly_payment"] - amount)
     rtype = loan["repayment_type"] or ""
     if rtype == "만기일시상환" or rtype.startswith("거치식"):
         return diff <= max(1, loan["monthly_payment"] * 0.2)
-    return diff < 1
+    return diff <= max(1000, loan["monthly_payment"] * 0.01)
 
 
 def _try_auto_match_loan_amount_date(conn, inbox_id):
