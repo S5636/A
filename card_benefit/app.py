@@ -1901,6 +1901,15 @@ def _is_loan_reminder_text(text):
     )
 
 
+def _is_deposit_not_withdrawal(text):
+    """"전자금융입금 110,000 잔액110,000"처럼 돈이 들어오는(입금) 알림도
+    "잔액"이라는 단어 하나 때문에 대출 상환(돈이 나가는 거래) 매칭
+    대상으로 잘못 걸릴 수 있다(실제로 재현됨 - 거래처가 보낸 전자금융
+    입금이 대출 상환으로 두 번이나 잘못 기록됨). "입금"이 있는데
+    "출금"은 없으면 방향 자체가 반대인 거래라 상환일 수가 없다."""
+    return "입금" in text and "출금" not in text
+
+
 def _try_auto_match_loan_account_text(conn, inbox_id):
     """"내 광주은행 통장 → 원리금441779"처럼 카드 결제가 아니라 계좌에서
     바로 빠져나가는 대출 원리금 자동이체 알림은, 혜택을 받을 수 있는
@@ -1946,6 +1955,8 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     if not any(k in text for k in ("통장", "계좌", "출금", "잔액")):
         return False
     if _is_loan_reminder_text(text):
+        return False
+    if _is_deposit_not_withdrawal(text):
         return False
     loans = conn.execute(
         "SELECT * FROM loans WHERE withdrawal_account != '' OR memo != ''"
@@ -2136,6 +2147,8 @@ def _try_auto_match_loan_amount_date(conn, inbox_id):
     if not any(k in text for k in ("통장", "계좌", "출금", "잔액")):
         return False
     if _is_loan_reminder_text(text):
+        return False
+    if _is_deposit_not_withdrawal(text):
         return False
     try:
         occurred_date = date.fromisoformat((item["occurred_at"] or "")[:10])
@@ -5648,7 +5661,7 @@ def _build_inbox_account_diag_text():
         lines = ["[대출 계좌 알림 진단] 최근 300건 중 계좌 알림 특유 단어가 있는 것만"]
         for r in rows:
             text = f"{r['merchant'] or ''} {r['raw_text'] or ''}"
-            if not any(k in text for k in ("통장", "계좌", "출금", "잔액")):
+            if not any(k in text for k in ("통장", "계좌", "출금", "잔액")) or _is_deposit_not_withdrawal(text):
                 continue
             lines.append(
                 f"id={r['id']} status={r['status']} amount={r['amount']} card_id={r['card_id']} "
@@ -6742,6 +6755,52 @@ def _retry_auto_match_all_pending():
         conn.close()
 
 
+def _remove_deposit_misrecorded_as_repayment():
+    """"전자금융입금"처럼 돈이 들어오는 알림이 "잔액"이라는 단어 하나
+    때문에 대출 상환(나가는 거래)으로 잘못 기록된 적이 실제로 있다
+    (기업일반운전자금대출에 109,837원/110,000원 두 건이 이렇게 잘못
+    들어감 - 사용자가 캡처로 직접 확인해줌). _is_deposit_not_withdrawal
+    로 앞으로는 막았지만, 이미 들어간 건 안 지워지니 전체 대출을 뒤져서
+    같은 신호(알림 자동확인 + 원본 알림이 입금이지 출금이 아님)인
+    내역을 전부 찾아 지우고, 원본 알림은 받은 알림 큐로 돌려보낸다
+    (automatch_excluded를 켜서 즉시 재매칭되지 않게 함)."""
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            """SELECT lp.id AS payment_id, lp.loan_id, ii.id AS inbox_id, ii.merchant, ii.raw_text
+               FROM loan_payments lp JOIN inbox_items ii ON ii.id = lp.source_inbox_id
+               WHERE lp.memo = '알림 자동확인'"""
+        ).fetchall()
+        affected_loans = set()
+        for r in rows:
+            text = f"{r['merchant'] or ''} {r['raw_text'] or ''}"
+            if not _is_deposit_not_withdrawal(text):
+                continue
+            conn.execute(
+                "UPDATE inbox_items SET status = 'pending', card_id = NULL, automatch_excluded = 1 WHERE id = ?",
+                (r["inbox_id"],),
+            )
+            conn.execute("DELETE FROM loan_payments WHERE id = ?", (r["payment_id"],))
+            affected_loans.add(r["loan_id"])
+        for loan_id in affected_loans:
+            latest = conn.execute(
+                "SELECT balance_after FROM loan_payments WHERE loan_id = ? ORDER BY paid_at DESC, id DESC LIMIT 1",
+                (loan_id,),
+            ).fetchone()
+            if latest:
+                balance = latest["balance_after"]
+            else:
+                principal_row = conn.execute("SELECT principal FROM loans WHERE id = ?", (loan_id,)).fetchone()
+                balance = principal_row["principal"] if principal_row else 0
+            conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (balance, loan_id))
+        if affected_loans:
+            conn.commit()
+    except BaseException as e:
+        _reraise_if_fatal(e)
+    finally:
+        conn.close()
+
+
 def _dedupe_monthly_payments_to_known_real_amount():
     """메리츠화재 보험계약대출과 신한카드(할부금융) 일반사업자가 같은
     통장(IBK개인 375-050140-02-016)을 쓰는데, 그 통장에서 나간 전혀
@@ -7103,7 +7162,7 @@ def _reopen_amountless_loan_account_matches():
         reopened = 0
         for r in rows:
             text = f"{r['merchant'] or ''} {r['raw_text'] or ''}"
-            if not any(k in text for k in ("통장", "계좌", "출금", "잔액")):
+            if not any(k in text for k in ("통장", "계좌", "출금", "잔액")) or _is_deposit_not_withdrawal(text):
                 continue
             already_recorded = conn.execute(
                 "SELECT 1 FROM loan_payments WHERE source_inbox_id = ?", (r["id"],)
@@ -7179,6 +7238,7 @@ _retry_unassigned_loan_attachments()
 _retry_medical_no_benefit_items()
 _fix_online_japhwa_overcredit()
 _merge_duplicate_loan_withdrawal_accounts()
+_remove_deposit_misrecorded_as_repayment()
 _dedupe_monthly_payments_to_known_real_amount()
 _dedupe_auto_confirmed_loan_payments()
 _fix_amount_implausible_auto_payments()
