@@ -6933,153 +6933,6 @@ def _dedupe_auto_confirmed_loan_payments():
         conn.close()
 
 
-def _restore_lost_sobang_payment():
-    """소상공인시장진흥기금 대출의 79,236원(2026-11-16) 상환 기록이
-    원인을 정확히 못 찍은 채로 여러 번 사라졌다(사용자가 캡처로 직접
-    확인해줌: 사고 직전엔 79,236원 → 잔액 2,576,285원이 남아있었음).
-    "없으면 넣는다"는 조건부 로직 자체가 어딘가 조용히 실패하고
-    있을 가능성이 있고(이 코드가 서버 콘솔에만 출력하고, 그 로그를
-    내가 볼 방법이 없어서 확인이 안 됨), 그 가능성을 아예 없애기 위해
-    조건 분기 없이 매번 그 한 건을 지우고 다시 넣는(DELETE 후 INSERT)
-    방식으로 바꿨다 - "이미 있으면 건너뛴다" 같은 조건이 하나도 없어서
-    그 조건이 잘못 평가될 여지 자체가 없다. 대출을 이름뿐 아니라
-    출금계좌(395-138608-01-018)로도 같이 확인해서, 혹시 이름이 비슷한
-    대출이 더 있어도 엉뚱한 대출에 잘못 넣는 일이 없게 한다. 숫자
-    계산 중 타입 문제로 조용히 실패하는 것도 막기 위해 float()로
-    명시적으로 변환한다."""
-    conn = get_conn()
-    try:
-        loan = conn.execute(
-            "SELECT * FROM loans WHERE name LIKE '%소상공인시장진흥기금%' "
-            "AND withdrawal_account LIKE '%395-138608-01-018%'"
-        ).fetchone()
-        if not loan:
-            return
-        balance = float(loan["principal"] or 2650000)
-        rate = float(loan["interest_rate"] or 2.5)
-        interest = round(balance * rate / 100 / 12) if balance > 0 and rate > 0 else 0
-        principal = max(0.0, min(balance, 79236.0 - interest))
-        balance_after = balance - principal
-        conn.execute(
-            "DELETE FROM loan_payments WHERE loan_id = ? AND paid_at = '2026-11-16' AND amount = 79236",
-            (loan["id"],),
-        )
-        conn.execute(
-            "INSERT INTO loan_payments (loan_id, paid_at, amount, balance_after, memo) "
-            "VALUES (?, '2026-11-16', 79236, ?, '알림 자동확인')",
-            (loan["id"], balance_after),
-        )
-        conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (balance_after, loan["id"]))
-        conn.commit()
-    except BaseException as e:
-        _reraise_if_fatal(e)
-        print(f"[소상공인시장진흥기금 상환 내역 복원 실패] {type(e).__name__}: {e}")
-    finally:
-        conn.close()
-
-
-def _restore_misdeleted_withdrawal_repayment():
-    """109,837원(2026-12-01, 기업일반운전자금대출)을 "입금 알림이라
-    상환일 리 없다"고 보고 지운 적이 있는데, 사용자가 같은 날 같은
-    금액의 "기일출금"(진짜 출금) 알림을 따로 보내서 확인해줬다 - 이
-    대출은 입금 알림과 출금 알림이 같은 거래를 두고 따로 오는 구조라,
-    "입금"이라는 글자만 보고 상환이 아니라고 판단한 게 틀렸다. 그
-    한 건만 그대로 복원한다(이자 111,333원보다 적어서 원금은 안
-    줄고 잔액 20,000,000원 그대로 - 지우기 전과 동일)."""
-    conn = get_conn()
-    try:
-        loan = conn.execute(
-            "SELECT id FROM loans WHERE name LIKE '%기업일반운전자금대출%'"
-        ).fetchone()
-        if not loan:
-            return
-        exists = conn.execute(
-            "SELECT 1 FROM loan_payments WHERE loan_id = ? AND paid_at = '2026-12-01' AND amount = 109837",
-            (loan["id"],),
-        ).fetchone()
-        if exists:
-            return
-        conn.execute(
-            "INSERT INTO loan_payments (loan_id, paid_at, amount, balance_after, memo) "
-            "VALUES (?, '2026-12-01', 109837, 20000000, '알림 자동확인')",
-            (loan["id"],),
-        )
-        if_current = conn.execute("SELECT current_balance FROM loans WHERE id = ?", (loan["id"],)).fetchone()
-        if if_current and if_current["current_balance"] != 20000000:
-            conn.execute("UPDATE loans SET current_balance = 20000000 WHERE id = ?", (loan["id"],))
-        conn.commit()
-    except BaseException as e:
-        _reraise_if_fatal(e)
-    finally:
-        conn.close()
-
-
-def _restore_quarterly_sobang_real_balance():
-    """사용자가 은행 앱 "계좌상세정보" 화면을 직접 캡처해서 확인해준
-    진짜 잔액으로 맞춘다(소상공인시장진흥기금, 당초대출금 30,000,000원,
-    계좌 522316-01-383560, 신규일 2023-01-31, 만기일 2028-01-20 -
-    15회차 납입, 대출잔액 17,750,000원). loan_payments에는 그동안의
-    분기별 상환 날짜/금액을 정확히 모르니 내역을 꾸며내지 않고, 은행이
-    알려준 현재 잔액 하나만 그대로 반영한다 - 추측으로 내역을 만들면
-    또 틀릴 수 있으니 하지 않는다."""
-    conn = get_conn()
-    try:
-        loan = conn.execute(
-            "SELECT id, current_balance FROM loans "
-            "WHERE principal = 30000000 AND withdrawal_account LIKE '%522301-01-395776%'"
-        ).fetchone()
-        if not loan:
-            return
-        if loan["current_balance"] != 17750000:
-            conn.execute("UPDATE loans SET current_balance = 17750000 WHERE id = ?", (loan["id"],))
-            conn.commit()
-    except BaseException as e:
-        _reraise_if_fatal(e)
-    finally:
-        conn.close()
-
-
-def _remove_misplaced_quarterly_sobang_payment():
-    """IBK사업자/KB국민은행 사업 통장을 같이 쓰는 다른 대출들과 똑같은
-    문제가 이번엔 세 번째 대출을 쳤다 - 30,000,000원짜리 분기납(1,4,7,10월)
-    소상공인시장진흥기금 대출(KB국민은행 사업 522301-01-395776, 11월은
-    분기납 달도 아님)에 전혀 무관한 79,236원(2026-11-16)이 "알림
-    자동확인"으로 잘못 들어갔다(사용자가 캡처로 직접 확인해줌). 이
-    금액은 2,650,000원짜리 다른 소상공인시장진흥기금 대출 것이지 이
-    대출 것이 아니다.
-
-    처음 고칠 때 이 건 하나만 지우고 잔액을 원금(30,000,000원)으로
-    그냥 박아넣었는데, 이 대출은 3개월마다 200만원씩 갚아온 대출이라
-    원금 그대로일 수가 없다 - 실제로 있었을 다른 진짜 분기 상환
-    기록들을 확인도 안 하고 그 위에 틀린 숫자를 덮어쓴 사고였다(사용자가
-    직접 지적함). 이제 이 건 하나만 지우고, 남아있는 다른 기록이
-    있으면 그중 가장 최근 것의 잔액을 쓰고 없으면 원금을 쓴다 -
-    _fix_amount_implausible_auto_payments와 똑같은, 이미 안전하다고
-    검증된 방식이다."""
-    conn = get_conn()
-    try:
-        loans = conn.execute(
-            "SELECT id, principal FROM loans "
-            "WHERE principal = 30000000 AND withdrawal_account LIKE '%522301-01-395776%'"
-        ).fetchall()
-        for loan in loans:
-            conn.execute(
-                "DELETE FROM loan_payments WHERE loan_id = ? AND paid_at = '2026-11-16' AND amount = 79236",
-                (loan["id"],),
-            )
-            latest = conn.execute(
-                "SELECT balance_after FROM loan_payments WHERE loan_id = ? ORDER BY paid_at DESC, id DESC LIMIT 1",
-                (loan["id"],),
-            ).fetchone()
-            balance = latest["balance_after"] if latest else loan["principal"]
-            conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (balance, loan["id"]))
-        conn.commit()
-    except BaseException as e:
-        _reraise_if_fatal(e)
-    finally:
-        conn.close()
-
-
 def _restore_underscore_type_loan_balance():
     """어제 "거치식_원리금균등"(밑줄 표기)을 못 알아보던 버그를 고치면서,
     과거 내역을 "원금에서 상환 기록에 있는 것만 빼면 현재 잔액"이라고
@@ -7323,15 +7176,20 @@ _fix_amount_implausible_auto_payments()
 _reopen_amountless_loan_account_matches()
 _retry_auto_match_all_pending()
 # 복원 함수들은 맨 마지막에 둔다 - 앞의 정리/재매칭 함수들이 같은
-# 재시작 안에서 뭔가를 다시 건드려도(실제로 이 순서 문제 때문에
-# 복원해놓은 소상공인시장진흥기금 79,236원 내역이 같은 재시작 안에서
-# 또 사라진 사고가 있었음), 확인된 값으로 복원하는 이 두 함수가 항상
-# 마지막에 실행돼서 최종 상태를 덮어쓰게 한다.
+# 재시작 안에서 뭔가를 다시 건드려도, 확인된 값으로 복원하는 이 함수가
+# 항상 마지막에 실행돼서 최종 상태를 덮어쓰게 한다.
+#
+# _restore_lost_sobang_payment / _remove_misplaced_quarterly_sobang_payment /
+# _restore_misdeleted_withdrawal_repayment / _restore_quarterly_sobang_real_balance
+# 네 함수는 각자 맡았던 한 건짜리 복원을 이미 끝냈고(서버가 그동안 여러
+# 번 재시작되면서 전부 반영됐다), 호출과 정의를 둘 다 지웠다 - 매 재시작마다
+# 무조건(또는 "그때 그 값일 때만"이 아니라 "지금 그 값이 아니면")
+# 잔액을 다시 덮어쓰는 구조라, 그 이후에 실제로 들어온 정상 상환까지
+# 계속 되돌려버리는 사고가 났다(사용자가 직접 확인해줌: "매달 상환하는
+# 만큼 잔액이 안 빠진다" - 소상공인시장진흥기금 대출들이 매 재시작마다
+# 원금/확인된 값으로 리셋되고 있었음). 이미 끝난 일회성 복원을 영원히
+# 큐에 남겨두지 않는다는 원칙대로, 할 일을 다 한 지금 완전히 제거한다.
 _restore_underscore_type_loan_balance()
-_restore_lost_sobang_payment()
-_remove_misplaced_quarterly_sobang_payment()
-_restore_misdeleted_withdrawal_repayment()
-_restore_quarterly_sobang_real_balance()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5050))
