@@ -6946,20 +6946,28 @@ def _restore_underscore_type_loan_balance():
     당했을 수 있어서(실제로 KB국민카드 개인사업자대출뿐 아니라
     신한카드(할부금융) 일반사업자도 똑같이 4,048,192원에서 6,644,163원
     으로 틀어진 게 확인됨), 사용자가 마지막으로 확인해준 값들로 전부
-    되돌린다 - 과거 잔액을 추정으로 다시 만들어내지 않는다."""
+    되돌린다 - 과거 잔액을 추정으로 다시 만들어내지 않는다.
+
+    "현재 잔액이 목표값이 아니면 무조건 목표값으로 맞춘다"로 짰다가,
+    KB국민카드 개인사업자대출을 5,135,613원으로 고정해버려서 그 뒤에
+    실제로 결제가 더 들어가 잔액이 더 줄어든 것까지 계속 5,135,613원
+    으로 되돌려버리는 새 사고를 냈다(사용자가 은행 앱 화면으로 직접
+    확인해줌: 진짜 잔액은 4,572,308원). "지금 잔액이 이전에 틀어졌던
+    바로 그 값일 때만" 고치도록 바꿨다 - 그 이후로 실제 상환이 더
+    생겨서 잔액이 달라졌으면 이 함수가 더는 손대지 않는다."""
     conn = get_conn()
     try:
         targets = [
-            ("%KB국민카드%개인사업자대출%", 5135613),
-            ("%신한카드%할부금융%일반사업자%", 4048192),
+            ("%KB국민카드%개인사업자대출%", (5135613,), 4572308),
+            ("%신한카드%할부금융%일반사업자%", (6644163,), 4048192),
         ]
-        for name_like, correct_balance in targets:
+        for name_like, wrong_values, correct_balance in targets:
             loan = conn.execute(
                 "SELECT id, current_balance FROM loans WHERE name LIKE ?", (name_like,)
             ).fetchone()
             if not loan:
                 continue
-            if loan["current_balance"] != correct_balance:
+            if loan["current_balance"] in wrong_values:
                 conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (correct_balance, loan["id"]))
                 conn.execute(
                     "UPDATE loan_payments SET balance_after = ? WHERE loan_id = ? AND memo = '알림 자동확인'",
