@@ -1863,9 +1863,20 @@ def _mark_loan_paid_from_inbox(conn, loan_id, inbox_id, amount=None):
     rtype = loan["repayment_type"] or ""
     balance = loan["current_balance"] or 0
     rate = loan["interest_rate"] or 0
-    if _is_amortizing_repayment_type(rtype) and balance > 0 and rate > 0:
-        interest = round(balance * rate / 100 / 12)
-        principal = max(0, min(balance, paid_amount - interest))
+    if _is_amortizing_repayment_type(rtype) and balance > 0:
+        if rate > 0:
+            interest = round(balance * rate / 100 / 12)
+            principal = max(0, min(balance, paid_amount - interest))
+        else:
+            # 금리를 등록 안 해두면 이자/원금을 나눌 근거가 없어서, 예전
+            # 코드는 그냥 잔액을 그대로 둬버렸다 - 그래서 "알림 자동확인"
+            # 내역은 매달 쌓이는데 잔액은 영원히 안 줄어드는 사고가 실제로
+            # 재현됨(사용자가 직접 확인해줌: "매달 상환하는 만큼 잔액 안
+            # 빠진다"). 금리를 모르면 이번에 들어온 돈 전부를 원금으로
+            # 본다 - 실제로 이자가 조금이라도 있었다면 원금을 실제보다 더
+            # 줄이는 셈이지만, 아예 안 줄이는 것보다는 사용자에게 유리한
+            # 방향으로 어긋나는 쪽을 택한다.
+            principal = min(balance, paid_amount)
         balance_after = balance - principal
     else:
         balance_after = balance
@@ -5680,6 +5691,19 @@ def _build_loan_payment_audit_text():
                     elif not _loan_amount_matches(l, p["amount"]):
                         issues.append(
                             f"{p['paid_at']} {p['amount']:,.0f}원 - 등록 월상환액({l['monthly_payment']:,.0f}원) 허용범위 밖"
+                        )
+            # "상환 기록은 매달 쌓이는데 잔액이 그대로"였던 사고(금리를 등록
+            # 안 해서 원금/이자를 못 나눠 잔액을 안 줄이고 있었음, 지금
+            # 코드는 고쳤지만 이미 그렇게 남아있는 과거 내역은 그대로임)를
+            # 바로 찾아내기 위해, 같은 대출에서 상환 후 잔액(balance_after)이
+            # 연속으로 2번 이상 똑같이 찍힌 경우를 전부 짚어준다.
+            if _is_amortizing_repayment_type(l["repayment_type"] or "") and len(payments) > 1:
+                for i in range(1, len(payments)):
+                    if payments[i]["balance_after"] == payments[i - 1]["balance_after"]:
+                        issues.append(
+                            f"{payments[i-1]['paid_at']} → {payments[i]['paid_at']} 연속 상환인데 "
+                            f"상환후잔액이 {payments[i]['balance_after']:,.0f}원으로 그대로 - 잔액이 "
+                            f"안 줄어들고 있을 가능성(금리 미등록 등)"
                         )
             if issues:
                 any_issue = True
