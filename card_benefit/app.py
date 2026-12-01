@@ -6755,51 +6755,6 @@ def _retry_auto_match_all_pending():
         conn.close()
 
 
-def _remove_deposit_misrecorded_as_repayment():
-    """"전자금융입금"처럼 돈이 들어오는 알림이 "잔액"이라는 단어 하나
-    때문에 대출 상환(나가는 거래)으로 잘못 기록된 적이 실제로 있다
-    (기업일반운전자금대출에 109,837원/110,000원 두 건이 이렇게 잘못
-    들어감 - 사용자가 캡처로 직접 확인해줌). _is_deposit_not_withdrawal
-    로 앞으로는 막았지만, 이미 들어간 건 안 지워지니 전체 대출을 뒤져서
-    같은 신호(알림 자동확인 + 원본 알림이 입금이지 출금이 아님)인
-    내역을 전부 찾아 지우고, 원본 알림은 받은 알림 큐로 돌려보낸다
-    (automatch_excluded를 켜서 즉시 재매칭되지 않게 함)."""
-    conn = get_conn()
-    try:
-        rows = conn.execute(
-            """SELECT lp.id AS payment_id, lp.loan_id, ii.id AS inbox_id, ii.merchant, ii.raw_text
-               FROM loan_payments lp JOIN inbox_items ii ON ii.id = lp.source_inbox_id
-               WHERE lp.memo = '알림 자동확인'"""
-        ).fetchall()
-        affected_loans = set()
-        for r in rows:
-            text = f"{r['merchant'] or ''} {r['raw_text'] or ''}"
-            if not _is_deposit_not_withdrawal(text):
-                continue
-            conn.execute(
-                "UPDATE inbox_items SET status = 'pending', card_id = NULL, automatch_excluded = 1 WHERE id = ?",
-                (r["inbox_id"],),
-            )
-            conn.execute("DELETE FROM loan_payments WHERE id = ?", (r["payment_id"],))
-            affected_loans.add(r["loan_id"])
-        for loan_id in affected_loans:
-            latest = conn.execute(
-                "SELECT balance_after FROM loan_payments WHERE loan_id = ? ORDER BY paid_at DESC, id DESC LIMIT 1",
-                (loan_id,),
-            ).fetchone()
-            if latest:
-                balance = latest["balance_after"]
-            else:
-                principal_row = conn.execute("SELECT principal FROM loans WHERE id = ?", (loan_id,)).fetchone()
-                balance = principal_row["principal"] if principal_row else 0
-            conn.execute("UPDATE loans SET current_balance = ? WHERE id = ?", (balance, loan_id))
-        if affected_loans:
-            conn.commit()
-    except BaseException as e:
-        _reraise_if_fatal(e)
-    finally:
-        conn.close()
-
 
 def _dedupe_monthly_payments_to_known_real_amount():
     """메리츠화재 보험계약대출과 신한카드(할부금융) 일반사업자가 같은
@@ -6931,6 +6886,42 @@ def _restore_lost_sobang_payment():
     except BaseException as e:
         _reraise_if_fatal(e)
         print(f"[소상공인시장진흥기금 상환 내역 복원 실패] {type(e).__name__}: {e}")
+    finally:
+        conn.close()
+
+
+def _restore_misdeleted_withdrawal_repayment():
+    """109,837원(2026-12-01, 기업일반운전자금대출)을 "입금 알림이라
+    상환일 리 없다"고 보고 지운 적이 있는데, 사용자가 같은 날 같은
+    금액의 "기일출금"(진짜 출금) 알림을 따로 보내서 확인해줬다 - 이
+    대출은 입금 알림과 출금 알림이 같은 거래를 두고 따로 오는 구조라,
+    "입금"이라는 글자만 보고 상환이 아니라고 판단한 게 틀렸다. 그
+    한 건만 그대로 복원한다(이자 111,333원보다 적어서 원금은 안
+    줄고 잔액 20,000,000원 그대로 - 지우기 전과 동일)."""
+    conn = get_conn()
+    try:
+        loan = conn.execute(
+            "SELECT id FROM loans WHERE name LIKE '%기업일반운전자금대출%'"
+        ).fetchone()
+        if not loan:
+            return
+        exists = conn.execute(
+            "SELECT 1 FROM loan_payments WHERE loan_id = ? AND paid_at = '2026-12-01' AND amount = 109837",
+            (loan["id"],),
+        ).fetchone()
+        if exists:
+            return
+        conn.execute(
+            "INSERT INTO loan_payments (loan_id, paid_at, amount, balance_after, memo) "
+            "VALUES (?, '2026-12-01', 109837, 20000000, '알림 자동확인')",
+            (loan["id"],),
+        )
+        if_current = conn.execute("SELECT current_balance FROM loans WHERE id = ?", (loan["id"],)).fetchone()
+        if if_current and if_current["current_balance"] != 20000000:
+            conn.execute("UPDATE loans SET current_balance = 20000000 WHERE id = ?", (loan["id"],))
+        conn.commit()
+    except BaseException as e:
+        _reraise_if_fatal(e)
     finally:
         conn.close()
 
@@ -7238,7 +7229,6 @@ _retry_unassigned_loan_attachments()
 _retry_medical_no_benefit_items()
 _fix_online_japhwa_overcredit()
 _merge_duplicate_loan_withdrawal_accounts()
-_remove_deposit_misrecorded_as_repayment()
 _dedupe_monthly_payments_to_known_real_amount()
 _dedupe_auto_confirmed_loan_payments()
 _fix_amount_implausible_auto_payments()
@@ -7252,6 +7242,7 @@ _retry_auto_match_all_pending()
 _restore_underscore_type_loan_balance()
 _restore_lost_sobang_payment()
 _remove_misplaced_quarterly_sobang_payment()
+_restore_misdeleted_withdrawal_repayment()
 _restore_quarterly_sobang_real_balance()
 
 if __name__ == "__main__":
