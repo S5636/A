@@ -5573,6 +5573,48 @@ def _build_loan_payment_audit_text():
         loans = conn.execute("SELECT * FROM loans ORDER BY sort_order ASC, id ASC").fetchall()
         lines = ["[대출 상환 내역 전체 점검]"]
 
+        # "이 대출은 자동매칭 됐는데 저 대출은 왜 안 됐냐"는 한 건씩 캡처로
+        # 보여주기 전까지는 알 수가 없었다 - 월상환액/상환일/계좌 중 하나라도
+        # 없는 대출은 애초에 자동매칭 후보에서 제외되는데(근거 없이 느슨하게
+        # 봐주지 않으려고 일부러 그렇게 만듦), 그게 "이 대출만 빠졌다"로
+        # 보이지 않고 그냥 조용히 안 되고 있었다. 등록된 대출 전부를
+        # 빠짐없이 훑어서, 자동매칭이 될 수 있는 조건을 갖췄는지/안
+        # 갖췄다면 뭐가 없는지, 조건을 갖췄는데도 이번 상환일이 지나도록
+        # 확인이 안 된 대출(=매칭 구조가 있어도 실패하고 있는 신호)까지
+        # 전부 보여준다 - 어떤 대출도 "말 안 해주면 모르는" 상태로 남지
+        # 않게.
+        lines.append("")
+        lines.append("## 대출 전체 자동매칭(잔액 연동) 가능 여부 - 빠짐없이 전부")
+        today = date.today()
+        for l in loans:
+            missing = []
+            if not l["monthly_payment"]:
+                missing.append("월상환액 없음")
+            if not l["payment_day"]:
+                missing.append("상환일(payment_day) 없음")
+            has_account_digits = any(
+                len(_account_digits(l[field])) >= 4 for field in ("withdrawal_account", "memo")
+            )
+            if not has_account_digits:
+                missing.append("출금계좌/메모에 계좌번호(숫자 4자리 이상) 없음")
+            if missing:
+                lines.append(f"  - {l['name']}: 자동매칭 불가 - {', '.join(missing)} (수동으로 직접 확인/기록 필요)")
+                continue
+            payment_months = [m.strip() for m in (l["payment_months"] or "").split(",") if m.strip()]
+            due_this_month = (not payment_months) or (str(today.month) in payment_months)
+            paid_this_month = l["paid_check_month"] == today.strftime("%Y-%m")
+            if due_this_month and not paid_this_month:
+                day = min(max(int(l["payment_day"]), 1), 31)
+                last_day = calendar.monthrange(today.year, today.month)[1]
+                due_date = date(today.year, today.month, min(day, last_day))
+                if (today - due_date).days > 3:
+                    lines.append(
+                        f"  - {l['name']}: 자동매칭 조건은 갖췄지만 이번 달 상환일({due_date.isoformat()})이 "
+                        f"지났는데 아직 확인 안 됨 - 실제로 상환됐는지, 알림이 안 왔는지, 매칭이 실패했는지 확인 필요"
+                    )
+                    continue
+            lines.append(f"  - {l['name']}: 자동매칭 가능(조건 충족)")
+
         lines.append("")
         lines.append("## 계좌(끝 6자리) 공유 현황 - 같은 통장을 쓰는 대출끼리 오매칭 위험")
         groups = {}
