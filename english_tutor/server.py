@@ -1,26 +1,26 @@
-"""AI 영어 회화 1:1 튜터 - 백엔드 서버.
+"""AI 영어 회화 1:1 튜터 - 백엔드 서버 (완전 무료 버전).
 
-브라우저가 보낸 대화 기록을 Claude에게 넘기고,
-튜터의 영어 대답 + 사용자 문장 교정 + 한국어 도움말을 JSON으로 돌려준다.
-API 키는 서버에만 두고 브라우저에는 절대 보내지 않는다.
+대화 AI는 내 컴퓨터에서 돌아가는 Ollama(무료)를 사용한다. API 키도 요금도 없다.
+음성 인식·음성 합성·캐릭터는 브라우저 기능이라 역시 무료.
 
 실행:
-    pip install flask anthropic
-    set ANTHROPIC_API_KEY=sk-ant-...      (윈도우)  /  export ANTHROPIC_API_KEY=... (맥/리눅스)
-    python server.py
-    브라우저(크롬 권장)에서 http://localhost:5050 접속
+    1. https://ollama.com 에서 Ollama 설치
+    2. ollama pull gemma3:4b
+    3. pip install flask
+    4. python server.py  →  크롬에서 http://localhost:5050
 """
 import json
 import os
+import urllib.error
+import urllib.request
 
-import anthropic
 from flask import Flask, jsonify, request, send_from_directory
 
-MODEL = os.environ.get("TUTOR_MODEL", "claude-opus-5-5")
+MODEL = os.environ.get("TUTOR_MODEL", "gemma3:4b")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 app = Flask(__name__, static_folder=os.path.join(BASE_DIR, "static"))
-client = anthropic.Anthropic()
 
 SCENARIOS = {
     "free": "Casual small talk about the learner's day, hobbies and interests.",
@@ -45,7 +45,6 @@ RESPONSE_SCHEMA = {
         "reply_ko": {"type": "string"},
     },
     "required": ["reply", "correction", "explanation_ko", "reply_ko"],
-    "additionalProperties": False,
 }
 
 
@@ -56,20 +55,31 @@ The conversation is spoken aloud: your reply is read by text-to-speech.
 Role-play: {SCENARIOS.get(scenario, SCENARIOS['free'])}
 Level: {LEVELS.get(level, LEVELS['intermediate'])}
 
-Rules for each turn:
-- reply: your spoken English answer. 1-3 short sentences, then keep the conversation going,
+Answer ONLY with a JSON object with these keys:
+- "reply": your spoken English answer. 1-3 short sentences, then keep the conversation going,
   usually with one question. No emojis, no markdown, no lists.
-- correction: if the learner's LAST message had a grammar error or sounded unnatural,
-  give the corrected natural sentence. If it was fine, return an empty string.
-  If the learner wrote in Korean, give the English way to say it.
-- explanation_ko: in Korean, one or two short sentences explaining the correction
-  (or a useful tip/expression). Empty string if nothing worth saying.
-- reply_ko: a Korean translation of your reply.
-If the conversation is empty, greet the learner and start the role-play."""
+- "correction": if the learner's LAST message had a grammar error or sounded unnatural,
+  the corrected natural English sentence. If it was fine, "". If the learner wrote in Korean,
+  the English way to say it.
+- "explanation_ko": in Korean, one or two short sentences explaining the correction
+  (or a useful tip). "" if nothing worth saying.
+- "reply_ko": a Korean translation of your reply.
+If the conversation has just started, greet the learner and start the role-play."""
 
 
-def text_of(response) -> str:
-    return next((b.text for b in response.content if b.type == "text"), "")
+def call_ollama(system: str, messages: list) -> dict:
+    body = json.dumps({
+        "model": MODEL,
+        "messages": [{"role": "system", "content": system}] + messages,
+        "stream": False,
+        "format": RESPONSE_SCHEMA,
+        "options": {"temperature": 0.7},
+    }).encode("utf-8")
+    req = urllib.request.Request(f"{OLLAMA_URL}/api/chat", data=body,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=180) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    return json.loads(data["message"]["content"])
 
 
 @app.route("/")
@@ -81,48 +91,31 @@ def index():
 def chat():
     data = request.get_json(force=True) or {}
     history = data.get("messages", [])
-    # 클라이언트가 보낸 기록은 role/content만 검증해서 사용
     messages = [
         {"role": m["role"], "content": str(m["content"])[:2000]}
-        for m in history[-30:]
+        for m in history[-20:]
         if m.get("role") in ("user", "assistant") and str(m.get("content", "")).strip()
     ]
     if not messages or messages[0]["role"] != "user":
         messages.insert(0, {"role": "user", "content": "(The lesson starts now. Please begin.)"})
 
+    system = build_system(data.get("scenario", "free"), data.get("level", "intermediate"),
+                          data.get("tutor", "Emma"))
     try:
-        response = client.beta.messages.create(
-            model=MODEL,
-            max_tokens=2000,
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-            system=build_system(data.get("scenario", "free"), data.get("level", "intermediate"),
-                                data.get("tutor", "Emma")),
-            messages=messages,
-            output_config={
-                "effort": "low",
-                "format": {"type": "json_schema", "schema": RESPONSE_SCHEMA},
-            },
-        )
-    except anthropic.AuthenticationError:
-        return jsonify(error="API 키가 잘못됐습니다. ANTHROPIC_API_KEY를 확인하세요."), 500
-    except anthropic.RateLimitError:
-        return jsonify(error="요청이 너무 많습니다. 잠시 후 다시 시도하세요."), 429
-    except anthropic.APIStatusError as e:
-        return jsonify(error=f"API 오류 ({e.status_code}): {e.message}"), 502
-    except anthropic.APIConnectionError:
-        return jsonify(error="인터넷 연결을 확인하세요."), 502
+        result = call_ollama(system, messages)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return jsonify(error=f"AI 모델이 없습니다. 명령창에서 'ollama pull {MODEL}'을 실행하세요."), 502
+        return jsonify(error=f"Ollama 오류 ({e.code})"), 502
+    except (urllib.error.URLError, ConnectionError, TimeoutError):
+        return jsonify(error="Ollama가 실행 중이 아닙니다. Ollama를 설치하고 켜 주세요 (https://ollama.com)."), 502
+    except (json.JSONDecodeError, KeyError):
+        return jsonify(error="AI 응답을 해석하지 못했습니다. 다시 시도하세요."), 502
 
-    if response.stop_reason == "refusal":
-        return jsonify(reply="Let's talk about something else. What did you do today?",
-                       correction="", explanation_ko="", reply_ko="다른 얘기를 해 볼까요? 오늘 뭐 했어요?")
-    try:
-        return jsonify(json.loads(text_of(response)))
-    except json.JSONDecodeError:
-        return jsonify(error="응답을 해석하지 못했습니다. 다시 시도하세요."), 502
+    return jsonify({k: str(result.get(k, "") or "") for k in RESPONSE_SCHEMA["properties"]})
 
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "5050"))
-    print(f"AI English Tutor: http://localhost:{port}")
+    print(f"AI English Tutor (model: {MODEL}): http://localhost:{port}")
     app.run(host="127.0.0.1", port=port, debug=False)
