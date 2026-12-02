@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI English Tutor</title>
+<style>
+  :root { --bg:#f4f1ec; --card:#fff; --ink:#222; --sub:#777; --accent:#4f7cff; --fix:#e8f5e9; --fixb:#43a047; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:-apple-system,"Segoe UI","Malgun Gothic",sans-serif; }
+  .wrap { max-width:960px; margin:0 auto; padding:16px; display:grid; grid-template-columns:340px 1fr; gap:16px; height:100vh; }
+  @media (max-width:760px){ .wrap{ grid-template-columns:1fr; height:auto; } }
+  .panel { background:var(--card); border-radius:16px; padding:16px; box-shadow:0 2px 10px rgba(0,0,0,.06); }
+  .stage { display:flex; flex-direction:column; align-items:center; gap:10px; }
+  #avatar { width:260px; height:260px; }
+  .name { font-weight:700; font-size:18px; }
+  .status { color:var(--sub); font-size:13px; min-height:18px; }
+  select, button { font:inherit; }
+  .opts { display:grid; grid-template-columns:1fr 1fr; gap:8px; width:100%; }
+  .opts label { font-size:12px; color:var(--sub); display:flex; flex-direction:column; gap:4px; }
+  .opts select { padding:6px; border-radius:8px; border:1px solid #ddd; }
+  .chat { display:flex; flex-direction:column; min-height:0; }
+  #log { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:10px; padding-right:4px; min-height:300px; }
+  .msg { max-width:85%; padding:10px 14px; border-radius:14px; line-height:1.45; }
+  .tutor { background:#eef2ff; align-self:flex-start; }
+  .me { background:var(--accent); color:#fff; align-self:flex-end; }
+  .ko { font-size:12px; color:var(--sub); margin-top:4px; display:none; }
+  .show-ko .ko { display:block; }
+  .fix { align-self:flex-end; max-width:85%; background:var(--fix); border-left:4px solid var(--fixb); padding:8px 12px; border-radius:8px; font-size:14px; }
+  .fix b { color:var(--fixb); }
+  .replay { border:none; background:none; cursor:pointer; font-size:14px; padding:0 0 0 6px; }
+  .bar { display:flex; gap:8px; margin-top:12px; }
+  #text { flex:1; padding:12px; border-radius:12px; border:1px solid #ddd; font:inherit; }
+  .btn { border:none; border-radius:12px; padding:0 16px; background:var(--accent); color:#fff; cursor:pointer; }
+  #mic { width:56px; font-size:22px; }
+  #mic.on { background:#e53935; animation:pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity:.6; } }
+  .row { display:flex; gap:8px; width:100%; }
+  .row button { flex:1; padding:8px; border-radius:10px; border:1px solid #ddd; background:#fafafa; cursor:pointer; }
+  /* avatar animation */
+  #eyes { transform-origin:130px 118px; animation:blink 4s infinite; }
+  @keyframes blink { 0%,92%,100% { transform:scaleY(1); } 95% { transform:scaleY(.1); } }
+  #head { transform-origin:130px 230px; transition:transform .3s; }
+  .talking #head { animation:nod 1.2s ease-in-out infinite; }
+  @keyframes nod { 50% { transform:rotate(1.5deg); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="panel stage">
+    <svg id="avatar" viewBox="0 0 260 260" aria-label="tutor">
+      <circle cx="130" cy="130" r="125" fill="#dfe8ff"/>
+      <g id="head">
+        <path d="M40 260 Q40 190 130 185 Q220 190 220 260 Z" fill="#4f7cff"/>
+        <rect x="115" y="160" width="30" height="30" fill="#f2c9a5"/>
+        <path id="hairBack" d="M55 130 Q50 40 130 38 Q210 40 205 130 L205 190 Q190 200 180 170 L80 170 Q70 200 55 190 Z" fill="#5b3a29"/>
+        <ellipse cx="130" cy="120" rx="62" ry="70" fill="#f7d4b5"/>
+        <path d="M68 105 Q75 50 130 50 Q190 50 194 108 Q160 80 120 78 Q90 80 68 105 Z" fill="#5b3a29"/>
+        <g id="eyes">
+          <ellipse cx="106" cy="118" rx="7" ry="9" fill="#2b2b2b"/>
+          <ellipse cx="154" cy="118" rx="7" ry="9" fill="#2b2b2b"/>
+          <circle cx="108" cy="115" r="2.5" fill="#fff"/>
+          <circle cx="156" cy="115" r="2.5" fill="#fff"/>
+        </g>
+        <path d="M94 100 Q106 94 118 100" stroke="#5b3a29" stroke-width="3" fill="none" stroke-linecap="round"/>
+        <path d="M142 100 Q154 94 166 100" stroke="#5b3a29" stroke-width="3" fill="none" stroke-linecap="round"/>
+        <ellipse cx="92" cy="140" rx="10" ry="6" fill="#f4a7a0" opacity=".6"/>
+        <ellipse cx="168" cy="140" rx="10" ry="6" fill="#f4a7a0" opacity=".6"/>
+        <path d="M130 125 Q126 138 131 140" stroke="#d9a888" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+        <!-- mouth: ellipse whose height changes while speaking -->
+        <ellipse id="mouth" cx="130" cy="160" rx="14" ry="3" fill="#b5413f"/>
+        <path id="smile" d="M114 156 Q130 170 146 156" stroke="#b5413f" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+      </g>
+    </svg>
+    <div class="name" id="tutorName">Emma</div>
+    <div class="status" id="status">아래에서 상황을 고르고 '수업 시작'을 누르세요</div>
+    <div class="opts">
+      <label>상황
+        <select id="scenario">
+          <option value="free">자유 대화</option>
+          <option value="cafe">카페 주문</option>
+          <option value="travel">공항·호텔</option>
+          <option value="interview">영어 면접</option>
+          <option value="doctor">병원 진료</option>
+        </select>
+      </label>
+      <label>수준
+        <select id="level">
+          <option value="beginner">초급</option>
+          <option value="intermediate" selected>중급</option>
+          <option value="advanced">고급</option>
+        </select>
+      </label>
+      <label>말 빠르기
+        <select id="rate">
+          <option value="0.75">느리게</option>
+          <option value="0.9" selected>보통</option>
+          <option value="1.05">빠르게</option>
+        </select>
+      </label>
+      <label>한국어 번역
+        <select id="ko">
+          <option value="on" selected>보기</option>
+          <option value="off">숨기기</option>
+        </select>
+      </label>
+    </div>
+    <div class="row">
+      <button id="start">수업 시작</button>
+      <button id="reset">처음부터</button>
+    </div>
+  </div>
+
+  <div class="panel chat">
+    <div id="log" class="show-ko"></div>
+    <div class="bar">
+      <button class="btn" id="mic" title="말하기 (누르고 영어로 말하세요)">🎤</button>
+      <input id="text" placeholder="영어로 말하거나 입력하세요 (한국어로 쓰면 영어 표현을 알려줘요)" autocomplete="off">
+      <button class="btn" id="send">보내기</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let history = [];          // [{role, content}] sent to the server
+let busy = false;
+
+// ---------- voice output (TTS) + mouth animation ----------
+let voice = null;
+function pickVoice() {
+  const vs = speechSynthesis.getVoices().filter(v => v.lang.startsWith("en"));
+  voice = vs.find(v => /female|samantha|zira|jenny|aria|google us english/i.test(v.name))
+       || vs.find(v => v.lang === "en-US") || vs[0] || null;
+}
+speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
+
+let mouthTimer = null;
+function setTalking(on) {
+  const svg = $("avatar"), mouth = $("mouth"), smile = $("smile");
+  svg.classList.toggle("talking", on);
+  clearInterval(mouthTimer);
+  if (on) {
+    smile.style.display = "none";
+    mouthTimer = setInterval(() => {
+      mouth.setAttribute("ry", (2 + Math.random() * 10).toFixed(1));
+      mouth.setAttribute("rx", (10 + Math.random() * 6).toFixed(1));
+    }, 110);
+  } else {
+    mouth.setAttribute("ry", "3"); mouth.setAttribute("rx", "14");
+    smile.style.display = "";
+  }
+}
+
+function speak(text) {
+  return new Promise(resolve => {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    if (voice) u.voice = voice;
+    u.lang = "en-US";
+    u.rate = parseFloat($("rate").value);
+    u.onstart = () => { setTalking(true); status("말하는 중..."); };
+    u.onend = u.onerror = () => { setTalking(false); status("🎤 버튼을 누르고 영어로 대답해 보세요"); resolve(); };
+    speechSynthesis.speak(u);
+  });
+}
+
+// ---------- voice input (STT) ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+if (SR) {
+  rec = new SR();
+  rec.lang = "en-US"; rec.interimResults = true; rec.continuous = false;
+  rec.onresult = e => {
+    const t = Array.from(e.results).map(r => r[0].transcript).join("");
+    $("text").value = t;
+    if (e.results[e.results.length - 1].isFinal) { stopMic(); send(); }
+  };
+  rec.onerror = e => { stopMic(); if (e.error !== "no-speech" && e.error !== "aborted") status("음성 인식 오류: " + e.error); };
+  rec.onend = stopMic;
+} else {
+  $("mic").disabled = true;
+  $("mic").title = "이 브라우저는 음성 인식을 지원하지 않습니다 (크롬 권장)";
+}
+function stopMic() { $("mic").classList.remove("on"); }
+$("mic").onclick = () => {
+  if (!rec || busy) return;
+  if ($("mic").classList.contains("on")) { rec.stop(); return; }
+  speechSynthesis.cancel(); setTalking(false);
+  $("text").value = "";
+  $("mic").classList.add("on"); status("듣는 중... 영어로 말하세요");
+  try { rec.start(); } catch { stopMic(); }
+};
+
+// ---------- chat ----------
+function status(t) { $("status").textContent = t; }
+function esc(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+function add(html, cls) {
+  const div = document.createElement("div");
+  div.className = cls; div.innerHTML = html;
+  $("log").appendChild(div); $("log").scrollTop = $("log").scrollHeight;
+  return div;
+}
+
+async function ask() {
+  busy = true; status("생각하는 중...");
+  try {
+    const r = await fetch("/api/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: history, scenario: $("scenario").value,
+                             level: $("level").value, tutor: "Emma" })
+    });
+    const d = await r.json();
+    if (!r.ok || d.error) throw new Error(d.error || r.statusText);
+    if (d.correction) {
+      add(`<b>✔ 더 자연스럽게:</b> ${esc(d.correction)}` +
+          (d.explanation_ko ? `<div style="margin-top:4px;color:#555">${esc(d.explanation_ko)}</div>` : ""), "fix");
+    } else if (d.explanation_ko && history.length > 1) {
+      add(`💡 ${esc(d.explanation_ko)}`, "fix");
+    }
+    history.push({ role: "assistant", content: d.reply });
+    const el = add(`${esc(d.reply)}<button class="replay" title="다시 듣기">🔊</button>` +
+                   `<div class="ko">${esc(d.reply_ko || "")}</div>`, "msg tutor");
+    el.querySelector(".replay").onclick = () => speak(d.reply);
+    busy = false;
+    await speak(d.reply);
+  } catch (e) {
+    busy = false;
+    status("오류: " + e.message);
+  }
+}
+
+async function send() {
+  const t = $("text").value.trim();
+  if (!t || busy) return;
+  $("text").value = "";
+  history.push({ role: "user", content: t });
+  add(esc(t), "msg me");
+  await ask();
+}
+
+$("send").onclick = send;
+$("text").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) send(); });
+$("start").onclick = () => { if (busy) return; reset(); ask(); };
+$("reset").onclick = reset;
+$("ko").onchange = () => $("log").classList.toggle("show-ko", $("ko").value === "on");
+function reset() {
+  speechSynthesis.cancel(); setTalking(false);
+  history = []; $("log").innerHTML = "";
+  status("아래에서 상황을 고르고 '수업 시작'을 누르세요");
+}
+</script>
+</body>
+</html>
