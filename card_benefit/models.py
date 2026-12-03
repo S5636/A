@@ -321,20 +321,50 @@ def init_db():
         # 때 계좌번호랑 섞여버린다(사용자가 직접 요청: "메모에다가 실제
         # 대출 계좌의 계좌번호를 적었었는데 아예 칸을 따로 빼서").
         _ensure_column(conn, "loans", "loan_account", "loan_account TEXT DEFAULT ''")
+
+        # "메모에 숫자 4자리 이상이 있으면 계좌번호다"는 기준이 너무
+        # 느슨해서 큰 사고를 냈다 - "대출계좌 성시윤 명의. 보증번호
+        # 2302026S51139, 보증료 106,940원(연1%), 거치기간 12개월..."처럼
+        # 숫자가 여러 개 섞인 긴 메모(보증번호/보증료/거치기간 등 진짜
+        # 특이사항 기록)까지 전부 "계좌번호"로 오인해서 대출계좌 칸에
+        # 통째로 옮기고 메모를 비워버렸다(사용자가 직접 확인해줌). 진짜
+        # 계좌번호는 "은행명 등 짧은 글자 + 숫자-하이픈 묶음"으로 끝까지
+        # 끝나는 짧은 문자열이지, 문장이나 쉼표·괄호·마침표가 섞인 긴
+        # 설명이 아니다 - 그 모양(문자열 전체가 숫자/하이픈 블록으로
+        # 끝나야 함)에 맞을 때만 계좌번호로 본다.
+        def _looks_like_account_number(s):
+            return bool(re.match(r"^[^\d]{0,20}\d[\d\-]{3,}\d$", (s or "").strip()))
+
         # 위 칸이 막 생겼을 때, 그동안 메모에 적어뒀던 계좌번호를 옮겨준다.
-        # 메모에 숫자 4자리 이상이 있으면(=매칭용으로 쓰이고 있었다는
-        # 뜻) 그 메모 전체를 대출계좌로 옮기고 메모는 비운다 - 숫자가
-        # 전혀 없는 메모(순수 특이사항 기록)는 손대지 않는다. loan_account가
-        # 이미 채워진 대출은 건드리지 않아서, 옮긴 뒤 사용자가 내용을
-        # 고쳐도 다음 재시작에서 다시 안 건드린다(멱등).
+        # 메모 전체가 계좌번호 모양일 때만 대출계좌로 옮기고 메모는
+        # 비운다 - 계좌번호가 아닌 메모(순수 특이사항 기록)는 손대지
+        # 않는다. loan_account가 이미 채워진 대출은 건드리지 않아서,
+        # 옮긴 뒤 사용자가 내용을 고쳐도 다음 재시작에서 다시 안
+        # 건드린다(멱등).
         for loan in conn.execute(
             "SELECT id, memo FROM loans WHERE (loan_account IS NULL OR loan_account = '') "
             "AND memo IS NOT NULL AND memo != ''"
         ).fetchall():
-            if len(re.sub(r"\D", "", loan["memo"])) >= 4:
+            if _looks_like_account_number(loan["memo"]):
                 conn.execute(
                     "UPDATE loans SET loan_account = ?, memo = '' WHERE id = ?",
                     (loan["memo"], loan["id"]),
+                )
+
+        # 위의 느슨한 기준으로 이미 잘못 옮겨진 것(메모는 비어있는데
+        # loan_account가 계좌번호 모양이 아닌 경우)을 되돌린다 - 이
+        # 시점엔 loan_account에 옮겨지기 전 메모 원문이 그대로 들어있으니
+        # 그걸 memo로 되돌리기만 하면 원래 상태 그대로 복구된다(손실
+        # 없음). 이미 되돌려진 뒤엔 memo가 다시 채워지므로 조건에 안
+        # 걸려서 다시 실행해도 안전함(멱등).
+        for loan in conn.execute(
+            "SELECT id, loan_account FROM loans WHERE loan_account IS NOT NULL AND loan_account != '' "
+            "AND (memo IS NULL OR memo = '')"
+        ).fetchall():
+            if not _looks_like_account_number(loan["loan_account"]):
+                conn.execute(
+                    "UPDATE loans SET memo = ?, loan_account = '' WHERE id = ?",
+                    (loan["loan_account"], loan["id"]),
                 )
         _ensure_column(conn, "insurances", "current_balance", "current_balance REAL NOT NULL DEFAULT 0")
         _ensure_column(conn, "insurances", "interest_rate", "interest_rate REAL NOT NULL DEFAULT 0")
