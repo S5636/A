@@ -5769,6 +5769,51 @@ def export_inbox_account_diag():
     return resp
 
 
+def _build_recurring_exclusion_audit_text():
+    """"내역"에서 "해제"를 누르면 그 가맹점명이 해당 고정지출/보험의
+    excluded_merchants에 영구히 적힌다(unlink_match) - 다음 달에 같은
+    가맹점에서 또 결제가 와도 자동으로 안 붙게 하려는 의도다. 그런데
+    "해제"를 다른 이유로(예: 알림이 중복으로 잘못 왔거나, "해제가 안
+    풀리는 버그" 자체를 고치려고 조작하다가) 눌렀는데 그 가맹점명이
+    사실은 이 구독/보험이 매달 정상적으로 받는 바로 그 알림 형식이면,
+    그 뒤로 영원히 자동매칭이 안 되고 매달 수동으로 배정해야 하는
+    사고가 난다(실제로 재현됨 - "토스프라임"이 "토스페이_컨텐츠
+    비바리퍼블리카" 문구로 제외돼서 12월분이 자동매칭 안 됨). 한 건씩
+    캡처로 짚어줘야만 발견되는 걸 막기 위해, 등록된 고정지출/보험
+    전체의 제외 목록을 빠짐없이 보여준다."""
+    conn = get_conn()
+    try:
+        lines = ["[고정지출/보험 가맹점 제외 목록 전체 점검]"]
+        for label, table, name_column in (
+            ("고정지출", "recurring_payments", "name"),
+            ("보험", "insurances", "product_name"),
+        ):
+            lines.append("")
+            lines.append(f"## {label}")
+            rows = conn.execute(
+                f"SELECT {name_column} AS name, excluded_merchants FROM {table} WHERE active = 1 ORDER BY id ASC"
+            ).fetchall()
+            any_excluded = False
+            for r in rows:
+                excluded = [m for m in (r["excluded_merchants"] or "").split("\n") if m]
+                if excluded:
+                    any_excluded = True
+                    lines.append(f"  - {r['name']}: {', '.join(excluded)}")
+            if not any_excluded:
+                lines.append("  (제외된 가맹점 없음)")
+        return "\n".join(lines)
+    finally:
+        conn.close()
+
+
+@app.route("/api/export/recurring-exclusion-audit.txt")
+def export_recurring_exclusion_audit():
+    resp = make_response(_build_recurring_exclusion_audit_text())
+    resp.headers["Content-Type"] = "text/plain; charset=utf-8"
+    resp.headers["Content-Disposition"] = 'attachment; filename="recurring_exclusion_audit.txt"'
+    return resp
+
+
 @app.route("/api/loans/diag")
 def loan_diag_json():
     """위와 같은 내용을 JSON으로 돌려준다 - 화면 안 "매칭 진단" 모달이 이걸

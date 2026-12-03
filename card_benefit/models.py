@@ -536,6 +536,34 @@ def init_db():
                             ),
                         )
 
+            # 위에서 복원한 11/3 알림을 둘러싼 "해제가 완전히 안 풀리던
+            # 버그"를 사용자가 직접 겪으며 "해제"를 눌러 고치려던 과정에서,
+            # unlink_match가 그 알림의 가맹점명("토스페이_컨텐츠
+            # 비바리퍼블리카")을 토스프라임의 excluded_merchants에 영구히
+            # 적어놨을 수 있다 - 그런데 이 문구는 토스프라임이 매달 정상적
+            # 으로 받는 바로 그 알림 형식이라, 한 번 제외되면 그 뒤로
+            # 영원히(12월, 1월, ...) 자동매칭이 안 되고 매달 수동으로
+            # 배정해야 하는 사고가 난다(실제로 12/3 결제가 자동매칭 안
+            # 되는 걸로 확인됨). 제외 목록에 이 문구가 들어있으면 빼준다 -
+            # 이미 없으면(한 번 지워지고 나면) 다시 실행해도 안전함(멱등).
+            def _merchant_base_for_migration(merchant):
+                s = re.sub(r"^가맹점명\s*[:：]\s*", "", (merchant or "").strip())
+                s = s.replace("㈜", "(주)")
+                s = re.sub(r"\s+", "", s)
+                return s.lower()
+
+            stuck_key = _merchant_base_for_migration("토스페이_컨텐츠 비바리퍼블리카")
+            tp_row = conn.execute(
+                "SELECT excluded_merchants FROM recurring_payments WHERE id = ?", (toss_prime["id"],)
+            ).fetchone()
+            existing = [m for m in (tp_row["excluded_merchants"] or "").split("\n") if m] if tp_row else []
+            if stuck_key in existing:
+                existing = [m for m in existing if m != stuck_key]
+                conn.execute(
+                    "UPDATE recurring_payments SET excluded_merchants = ? WHERE id = ?",
+                    ("\n".join(existing), toss_prime["id"]),
+                )
+
         # 2026-11: 대출 계좌문구 자동매칭 버그(출금계좌에 계좌번호 없이
         # 은행명만 등록돼 있으면 그 은행명을 언급하는 아무 알림이나 금액/
         # 날짜 상관없이 다 매칭해버리던 문제 - app.py의
