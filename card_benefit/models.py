@@ -315,6 +315,27 @@ def init_db():
         _ensure_column(conn, "inbox_items", "dup_ignored", "dup_ignored INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "benefits", "plan_day_double", "plan_day_double INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "loans", "repayment_start_date", "repayment_start_date TEXT DEFAULT ''")
+        # 대출 계좌번호(알림 문구 매칭용)를 "메모" 칸에 적어두던 걸 전용
+        # 칸으로 뺀다 - 메모는 원래 자유 메모용인데 매칭에 꼭 필요한
+        # 계좌번호를 거기 적어두면 눈에 안 띄고, 진짜 메모를 적고 싶을
+        # 때 계좌번호랑 섞여버린다(사용자가 직접 요청: "메모에다가 실제
+        # 대출 계좌의 계좌번호를 적었었는데 아예 칸을 따로 빼서").
+        _ensure_column(conn, "loans", "loan_account", "loan_account TEXT DEFAULT ''")
+        # 위 칸이 막 생겼을 때, 그동안 메모에 적어뒀던 계좌번호를 옮겨준다.
+        # 메모에 숫자 4자리 이상이 있으면(=매칭용으로 쓰이고 있었다는
+        # 뜻) 그 메모 전체를 대출계좌로 옮기고 메모는 비운다 - 숫자가
+        # 전혀 없는 메모(순수 특이사항 기록)는 손대지 않는다. loan_account가
+        # 이미 채워진 대출은 건드리지 않아서, 옮긴 뒤 사용자가 내용을
+        # 고쳐도 다음 재시작에서 다시 안 건드린다(멱등).
+        for loan in conn.execute(
+            "SELECT id, memo FROM loans WHERE (loan_account IS NULL OR loan_account = '') "
+            "AND memo IS NOT NULL AND memo != ''"
+        ).fetchall():
+            if len(re.sub(r"\D", "", loan["memo"])) >= 4:
+                conn.execute(
+                    "UPDATE loans SET loan_account = ?, memo = '' WHERE id = ?",
+                    (loan["memo"], loan["id"]),
+                )
         _ensure_column(conn, "insurances", "current_balance", "current_balance REAL NOT NULL DEFAULT 0")
         _ensure_column(conn, "insurances", "interest_rate", "interest_rate REAL NOT NULL DEFAULT 0")
         _ensure_column(conn, "stocks", "broker", "broker TEXT DEFAULT ''")

@@ -1203,6 +1203,7 @@
             ${loan.loan_type ? `<span class="loan-type-badge">${escapeHtml(loan.loan_type)}</span>` : ""}
             ${quarterMonths.length ? `<span class="loan-type-badge" style="color:var(--accent-purple);background:rgba(179,71,255,0.14);">분기납(${quarterMonths.join(",")}월)</span>` : ""}
           </div>
+          ${loan.loan_account ? `<div class="loan-account-line">대출계좌 ${escapeHtml(loan.loan_account)}</div>` : ""}
         </div>
       </div>
       <div class="benefit-top">
@@ -1371,6 +1372,7 @@
     editingLoanId = loan ? loan.id : null;
     document.getElementById("loan-modal-title").textContent = loan ? "대출 수정" : "대출 추가";
     document.getElementById("loan-name").value = loan ? loan.name : "";
+    document.getElementById("loan-account").value = loan ? (loan.loan_account || "") : "";
     document.getElementById("loan-type").value = loan ? loan.loan_type : "";
     document.getElementById("loan-principal").value = loan ? loan.principal : "";
     document.getElementById("loan-balance").value = loan ? loan.current_balance : "";
@@ -1407,6 +1409,7 @@
   document.getElementById("loan-save").addEventListener("click", async () => {
     const payload = {
       name: document.getElementById("loan-name").value.trim(),
+      loan_account: document.getElementById("loan-account").value.trim(),
       loan_type: document.getElementById("loan-type").value.trim(),
       principal: document.getElementById("loan-principal").value || 0,
       current_balance: document.getElementById("loan-balance").value,

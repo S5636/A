@@ -1970,7 +1970,7 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     if _is_deposit_not_withdrawal(text):
         return False
     loans = conn.execute(
-        "SELECT * FROM loans WHERE withdrawal_account != '' OR memo != ''"
+        "SELECT * FROM loans WHERE withdrawal_account != '' OR loan_account != '' OR memo != ''"
     ).fetchall()
     # 우리은행처럼 "1002-254-781***계좌"같이 계좌번호를 하이픈으로 끊어서
     # 찍는 은행도 있다. 등록해둔 출금계좌 숫자가 하이픈 때문에 원문에서
@@ -2040,7 +2040,7 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
         # 끝자리만 자른 채로 같이 보내주는 경우). 두 칸 다 확인해서 더
         # 구체적으로(더 길게) 맞는 쪽 점수를 쓴다.
         loan_best = None
-        for field in ("withdrawal_account", "memo"):
+        for field in ("withdrawal_account", "loan_account", "memo"):
             digits = _account_digits(l[field])
             if not digits:
                 continue
@@ -2464,6 +2464,7 @@ def serialize_loans(conn):
             "payment_months": loan["payment_months"],
             "due_this_month": due_this_month,
             "withdrawal_account": loan["withdrawal_account"],
+            "loan_account": loan["loan_account"],
             "paid_this_month": paid_this_month,
             "memo": loan["memo"],
             "percent_paid": percent_paid,
@@ -2673,9 +2674,10 @@ def _normalize_ocr_bank_suffix(text):
 
 def _match_loans_for_attachment_text(loans, text):
     """첨부파일 글자 안에서 등록된 대출을 전부 찾는다 - (1)출금계좌 뒤
-    4자리(+가능하면 은행명 등 글자까지)가 들어있거나, (2)대출 계좌번호를
-    "출금계좌" 칸이 아니라 메모에 적어둔 경우를 위해 메모 안의 계좌번호
-    뒤 4자리도 같이 보거나, (3)대출명의 구체적인 단어(은행명/상품명 등,
+    4자리(+가능하면 은행명 등 글자까지)가 들어있거나, (2)대출 계좌(알림
+    문구 매칭 전용 칸, 예전엔 메모에 적어뒀었음) 안의 계좌번호 뒤 4자리가
+    들어있거나, (2-1, 호환용) 아직 안 옮겨진 옛 메모 안의 계좌번호 뒤
+    4자리도 같이 보거나, (3)대출명의 구체적인 단어(은행명/상품명 등,
     "대출"/"신용" 같은 흔한 말 제외)가 그대로 들어있으면 그 대출로 본다.
     "금융거래확인서"는 한 은행의 여신 전체를 한 장에 같이 보여주는
     경우가 많아서(대출이 여러 개 같이 찍힘), 걸리는 대출이 여러 개면
@@ -2688,11 +2690,13 @@ def _match_loans_for_attachment_text(loans, text):
     for loan in loans:
         words, last4 = _loan_match_tokens(loan["withdrawal_account"])
         account_match = bool(last4) and last4 in compact_digits and (not words or any(w in text for w in words))
+        loan_account_last4s = _account_last4_candidates_in_text(loan["loan_account"])
+        loan_account_match = bool(loan_account_last4s) and any(c in compact_digits for c in loan_account_last4s)
         memo_last4s = _account_last4_candidates_in_text(loan["memo"])
         memo_match = bool(memo_last4s) and any(c in compact_digits for c in memo_last4s)
         name_words = _loan_name_tokens(loan["name"])
         name_match = bool(name_words) and any(w in text for w in name_words)
-        if account_match or memo_match or name_match:
+        if account_match or loan_account_match or memo_match or name_match:
             candidates.append(loan)
     return candidates
 
@@ -3292,8 +3296,8 @@ def create_loan():
         conn.execute(
             """INSERT INTO loans (name, loan_type, principal, current_balance, interest_rate,
                repayment_type, start_date, end_date, payment_day, monthly_payment, payment_months,
-               withdrawal_account, memo, sort_order)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               withdrawal_account, loan_account, memo, sort_order)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 name,
                 (data.get("loan_type") or "").strip(),
@@ -3307,6 +3311,7 @@ def create_loan():
                 monthly_payment,
                 (data.get("payment_months") or "").strip(),
                 (data.get("withdrawal_account") or "").strip(),
+                (data.get("loan_account") or "").strip(),
                 (data.get("memo") or "").strip(),
                 max_order + 1,
             ),
@@ -3355,7 +3360,7 @@ def update_loan(loan_id):
         conn.execute(
             """UPDATE loans SET name=?, loan_type=?, principal=?, current_balance=?, interest_rate=?,
                repayment_type=?, start_date=?, end_date=?, payment_day=?, monthly_payment=?,
-               payment_months=?, withdrawal_account=?, memo=?, sort_order=? WHERE id=?""",
+               payment_months=?, withdrawal_account=?, loan_account=?, memo=?, sort_order=? WHERE id=?""",
             (
                 name,
                 (data.get("loan_type", loan["loan_type"]) or "").strip(),
@@ -3369,6 +3374,7 @@ def update_loan(loan_id):
                 monthly_payment,
                 (data.get("payment_months", loan["payment_months"]) or "").strip(),
                 (data.get("withdrawal_account", loan["withdrawal_account"]) or "").strip(),
+                (data.get("loan_account", loan["loan_account"]) or "").strip(),
                 (data.get("memo", loan["memo"]) or "").strip(),
                 sort_order,
                 loan_id,
@@ -5539,7 +5545,8 @@ def _build_loan_diag_text():
             lines.append(f"월상환액(등록값, 금액+날짜 느슨한 매칭에 쓰임): {loan['monthly_payment']:,.0f}원")
             lines.append(f"결제일(등록값, 이 날짜 ±3일 안이어야 느슨한 매칭 대상): {loan['payment_day']}일")
             lines.append(f"출금계좌(등록값, 알림 문구에 이 숫자가 그대로 있으면 금액 상관없이 매칭): {loan['withdrawal_account'] or '(미입력)'}")
-            lines.append(f"메모(증빙파일 자동매칭이 계좌번호를 여기서도 찾음): {loan['memo'] or '(비어있음)'}")
+            lines.append(f"대출계좌(등록값, 알림 문구 매칭에 출금계좌와 똑같이 쓰임): {loan['loan_account'] or '(미입력)'}")
+            lines.append(f"메모(참고용, 숫자 있으면 매칭에도 보조로 쓰임): {loan['memo'] or '(비어있음)'}")
             lines.append("최근 상환 내역(최대 10건) 및 그 날짜+금액으로 찾은 원본 알림 후보:")
             payments = conn.execute(
                 "SELECT * FROM loan_payments WHERE loan_id = ? ORDER BY paid_at DESC, id DESC LIMIT 10",
@@ -5604,10 +5611,10 @@ def _build_loan_payment_audit_text():
             if not l["payment_day"]:
                 missing.append("상환일(payment_day) 없음")
             has_account_digits = any(
-                len(_account_digits(l[field])) >= 4 for field in ("withdrawal_account", "memo")
+                len(_account_digits(l[field])) >= 4 for field in ("withdrawal_account", "loan_account", "memo")
             )
             if not has_account_digits:
-                missing.append("출금계좌/메모에 계좌번호(숫자 4자리 이상) 없음")
+                missing.append("출금계좌/대출계좌/메모 중 어디에도 계좌번호(숫자 4자리 이상) 없음")
             if missing:
                 lines.append(f"  - {l['name']}: 자동매칭 불가 - {', '.join(missing)} (수동으로 직접 확인/기록 필요)")
                 continue
@@ -5630,7 +5637,7 @@ def _build_loan_payment_audit_text():
         lines.append("## 계좌(끝 6자리) 공유 현황 - 같은 통장을 쓰는 대출끼리 오매칭 위험")
         groups = {}
         for l in loans:
-            for field in ("withdrawal_account", "memo"):
+            for field in ("withdrawal_account", "loan_account", "memo"):
                 digits = _account_digits(l[field])
                 if len(digits) >= 6:
                     groups.setdefault(digits[-6:], set()).add(l["name"])
@@ -5707,7 +5714,7 @@ def _build_loan_payment_audit_text():
                         )
             if issues:
                 any_issue = True
-                lines.append(f"- {l['name']} (출금계좌={l['withdrawal_account'] or '(없음)'}, 월상환액={l['monthly_payment'] or '(없음)'})")
+                lines.append(f"- {l['name']} (출금계좌={l['withdrawal_account'] or '(없음)'}, 대출계좌={l['loan_account'] or '(없음)'}, 월상환액={l['monthly_payment'] or '(없음)'})")
                 for i in issues:
                     lines.append(f"    - {i}")
         if not any_issue:
