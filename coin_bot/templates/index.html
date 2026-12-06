@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>COIN BOT</title>
+<link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">COIN BOT <span class="sub">업비트 과거 시세 패턴 검증 · 매매 기능 없음 · 공개 시세만 사용</span></div>
+  <nav>
+    <button class="tab active" data-tab="results">결과</button>
+    <button class="tab" data-tab="data">데이터</button>
+    <button class="tab" data-tab="settings">설정</button>
+    <button class="tab" data-tab="help">검증 방법</button>
+  </nav>
+</header>
+
+<section id="statusbar">
+  <div id="collect-status" class="status-line"></div>
+  <div id="analyze-status" class="status-line"></div>
+</section>
+
+<main>
+  <!-- 결과 -->
+  <section id="tab-results" class="panel active">
+    <div class="toolbar">
+      <div class="seg" id="tf-select"></div>
+      <label class="check"><input type="checkbox" id="only-pass"> 앞 구간 통과한 것만</label>
+      <button id="btn-analyze" class="btn">이 단위 다시 분석</button>
+    </div>
+    <div id="summary" class="card"></div>
+    <div id="detail" class="card hidden"></div>
+    <div class="card">
+      <div class="table-wrap">
+        <table id="result-table">
+          <thead>
+            <tr>
+              <th rowspan="2">판정</th>
+              <th rowspan="2" class="left">패턴</th>
+              <th rowspan="2">보유</th>
+              <th colspan="4" class="grp">앞 구간 (패턴 찾기)</th>
+              <th colspan="4" class="grp">뒤 구간 (검증)</th>
+            </tr>
+            <tr>
+              <th>거래</th><th>평균 순수익</th><th>무작위 평균</th><th>p값</th>
+              <th>거래</th><th>평균 순수익</th><th>무작위 평균</th><th>p값</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 데이터 -->
+  <section id="tab-data" class="panel">
+    <div class="card">
+      <h2>받아둔 시세</h2>
+      <table id="data-table" class="small">
+        <thead><tr><th class="left">단위</th><th>코인 수</th><th>봉 개수</th><th>기간 (UTC)</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="note">프로그램을 켤 때마다 새로 생긴 분량만 자동으로 추가합니다. 지금 바로 받으려면 아래 버튼을 누르세요.</p>
+      <button id="btn-collect" class="btn">지금 새 시세 받기</button>
+    </div>
+  </section>
+
+  <!-- 설정 -->
+  <section id="tab-settings" class="panel">
+    <div class="card">
+      <h2>비용 가정 (매수·매도 각각)</h2>
+      <div class="form-row"><label>수수료 (%)</label><input type="number" step="0.01" min="0" max="5" id="fee"></div>
+      <div class="form-row"><label>슬리피지 (%)</label><input type="number" step="0.01" min="0" max="5" id="slip"></div>
+      <p class="note">업비트 원화마켓 수수료는 0.05%입니다. 슬리피지는 원하는 가격보다 불리하게 체결되는 정도의 가정치입니다.
+        바꾼 뒤에는 결과 화면에서 "다시 분석"을 눌러야 반영됩니다.</p>
+    </div>
+    <div class="card">
+      <h2>1분봉 받을 코인</h2>
+      <p class="note">1분봉 3년치는 코인 하나당 요청 약 8천 번이라 <b>코인당 15~30분 정도</b> 걸립니다(돈은 들지 않음).
+        용량은 코인당 대략 100MB 안팎입니다. 60분봉을 받는 상위 20개 중에서 고를 수 있습니다.</p>
+      <div id="minute-list" class="chips"></div>
+      <button id="btn-save" class="btn">저장하고 수집 시작</button>
+      <span id="save-msg" class="note"></span>
+    </div>
+  </section>
+
+  <!-- 검증 방법 -->
+  <section id="tab-help" class="panel">
+    <div class="card prose">
+      <h2>이 프로그램이 확인하는 것</h2>
+      <p>"수수료를 빼고도, 아무 때나 사고파는 것(무작위 매매)보다 나은 매수 패턴이 있는가?"를 과거 시세로 통계적으로 확인합니다.
+        실제 매매 기능은 없고, 업비트 공개 시세만 사용합니다.</p>
+      <h3>1. 데이터를 앞뒤로 나눔</h3>
+      <p>기간의 앞 70%에서 좋아 보이는 패턴을 고르고, 그 패턴이 뒤 30%(처음 보는 기간)에서도 통하는지 다시 확인합니다.
+        앞 구간에서만 좋은 패턴은 우연이거나 그 시기에만 통한 것일 가능성이 큽니다.</p>
+      <h3>2. 매매 방식</h3>
+      <p>봉이 끝난 뒤 신호가 나오면 <b>다음 봉 시가</b>에 사고, 정해진 봉 수만큼 보유한 뒤 그 봉 시가에 팝니다.
+        보유 중에는 같은 코인을 또 사지 않습니다. 매수·매도마다 수수료와 슬리피지를 뺀 <b>순수익</b>으로 계산합니다.</p>
+      <h3>3. 무작위 매매와 비교</h3>
+      <p>패턴이 한 매매 전체를 같은 코인, 같은 횟수, 같은 보유기간, 같은 간격 그대로 <b>아무 시점으로 통째로 옮긴 것</b>을 1,000번 만듭니다.
+        모든 코인을 같은 만큼 옮기기 때문에 "여러 코인이 같은 날 몰려서 사는" 경향도 그대로 남습니다.
+        <b>p값</b>은 그 1,000번 중 패턴 이상으로 번 비율입니다. 0.05 이하면 "우연으로는 잘 안 나오는 수준"으로 봅니다.</p>
+      <h3>4. 통과 기준</h3>
+      <p>앞 구간: 거래 30회 이상, 평균 순수익 0보다 큼, p값 0.05 이하 → 뒤 구간: 거래 20회 이상, 같은 기준.
+        둘 다 통과해야 최종 통과입니다.</p>
+      <h3>5. 우연 기대치</h3>
+      <p>패턴을 많이 시험하면 그중 일부는 우연히 통과합니다. p값 기준이 0.05이므로 시험한 개수의 약 5%는 우연으로도 통과할 수 있습니다.
+        통과 개수가 이 기대치보다 확실히 많아야 의미가 있습니다. 다만 비슷한 패턴끼리는 결과가 함께 움직이므로 이 숫자는 대략적인 기준입니다.</p>
+      <h3>한계</h3>
+      <ul>
+        <li>업비트 목록에는 현재 상장된 코인만 나옵니다. 상장폐지된 코인이 빠지므로 결과가 실제보다 좋게 나올 수 있습니다.</li>
+        <li>거래가 없던 시간에는 업비트가 봉을 만들지 않아 일부 봉이 비어 있을 수 있습니다.</li>
+        <li>과거에 통한 패턴이 앞으로도 통한다는 보장은 없습니다.</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<script src="/static/js/chart.umd.js"></script>
+<script src="/static/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+coin_bot/data/
+coin_bot/.setup_done
+*.new
