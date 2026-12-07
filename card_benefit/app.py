@@ -1970,7 +1970,8 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     if _is_deposit_not_withdrawal(text):
         return False
     loans = conn.execute(
-        "SELECT * FROM loans WHERE withdrawal_account != '' OR loan_account != '' OR memo != ''"
+        "SELECT * FROM loans WHERE (withdrawal_account != '' OR loan_account != '' OR memo != '') "
+        "AND (early_payoff_date IS NULL OR early_payoff_date = '')"
     ).fetchall()
     # 우리은행처럼 "1002-254-781***계좌"같이 계좌번호를 하이픈으로 끊어서
     # 찍는 은행도 있다. 등록해둔 출금계좌 숫자가 하이픈 때문에 원문에서
@@ -2187,7 +2188,9 @@ def _try_auto_match_loan_amount_date(conn, inbox_id):
         occurred_date = date.fromisoformat((item["occurred_at"] or "")[:10])
     except ValueError:
         return False
-    loans = conn.execute("SELECT * FROM loans").fetchall()
+    loans = conn.execute(
+        "SELECT * FROM loans WHERE early_payoff_date IS NULL OR early_payoff_date = ''"
+    ).fetchall()
     matches = [
         l for l in loans
         if _loan_amount_matches(l, item["amount"])
@@ -2465,6 +2468,7 @@ def serialize_loans(conn):
             "due_this_month": due_this_month,
             "withdrawal_account": loan["withdrawal_account"],
             "loan_account": loan["loan_account"],
+            "early_payoff_date": loan["early_payoff_date"],
             "paid_this_month": paid_this_month,
             "memo": loan["memo"],
             "percent_paid": percent_paid,
@@ -3296,8 +3300,8 @@ def create_loan():
         conn.execute(
             """INSERT INTO loans (name, loan_type, principal, current_balance, interest_rate,
                repayment_type, start_date, end_date, payment_day, monthly_payment, payment_months,
-               withdrawal_account, loan_account, memo, sort_order)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               withdrawal_account, loan_account, memo, early_payoff_date, sort_order)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 name,
                 (data.get("loan_type") or "").strip(),
@@ -3313,6 +3317,7 @@ def create_loan():
                 (data.get("withdrawal_account") or "").strip(),
                 (data.get("loan_account") or "").strip(),
                 (data.get("memo") or "").strip(),
+                (data.get("early_payoff_date") or "").strip(),
                 max_order + 1,
             ),
         )
@@ -3360,7 +3365,8 @@ def update_loan(loan_id):
         conn.execute(
             """UPDATE loans SET name=?, loan_type=?, principal=?, current_balance=?, interest_rate=?,
                repayment_type=?, start_date=?, end_date=?, payment_day=?, monthly_payment=?,
-               payment_months=?, withdrawal_account=?, loan_account=?, memo=?, sort_order=? WHERE id=?""",
+               payment_months=?, withdrawal_account=?, loan_account=?, memo=?, early_payoff_date=?,
+               sort_order=? WHERE id=?""",
             (
                 name,
                 (data.get("loan_type", loan["loan_type"]) or "").strip(),
@@ -3376,6 +3382,7 @@ def update_loan(loan_id):
                 (data.get("withdrawal_account", loan["withdrawal_account"]) or "").strip(),
                 (data.get("loan_account", loan["loan_account"]) or "").strip(),
                 (data.get("memo", loan["memo"]) or "").strip(),
+                (data.get("early_payoff_date", loan["early_payoff_date"]) or "").strip(),
                 sort_order,
                 loan_id,
             ),
@@ -5605,6 +5612,9 @@ def _build_loan_payment_audit_text():
         lines.append("## 대출 전체 자동매칭(잔액 연동) 가능 여부 - 빠짐없이 전부")
         today = date.today()
         for l in loans:
+            if l["early_payoff_date"]:
+                lines.append(f"  - {l['name']}: 중도상환 완료({l['early_payoff_date']})로 자동매칭 대상에서 제외됨")
+                continue
             missing = []
             if not l["monthly_payment"]:
                 missing.append("월상환액 없음")

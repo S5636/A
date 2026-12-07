@@ -1052,6 +1052,11 @@
         return a.end_date.localeCompare(b.end_date);
       });
     }
+    // 정렬 기준이 뭐든 상관없이, 중도상환 완료된 대출은 맨 아래로 내린다
+    // - 다 갚은 대출인데 만기임박순/상환일순 등에 섞여서 위쪽에 계속
+    // 남아있으면 헷갈린다는 요청. Array.sort는 안정 정렬이라 같은
+    // 그룹(완료/미완료) 안에서는 위에서 고른 정렬 순서가 그대로 유지된다.
+    loans.sort((a, b) => (a.early_payoff_date ? 1 : 0) - (b.early_payoff_date ? 1 : 0));
     return loans;
   }
 
@@ -1106,16 +1111,16 @@
     emptyLoanHint.style.display = state.loans.length ? "none" : "block";
 
     document.getElementById("loan-total-balance-value").textContent =
-      fmt(sumBy(state.loans, () => true, "current_balance"));
+      fmt(sumBy(state.loans, (l) => !l.early_payoff_date, "current_balance"));
     document.getElementById("loan-total-monthly-value").textContent =
-      fmt(sumBy(state.loans, (l) => l.due_this_month, "due_amount"));
+      fmt(sumBy(state.loans, (l) => l.due_this_month && !l.early_payoff_date, "due_amount"));
     document.getElementById("loan-unpaid-total").textContent =
-      fmt(sumBy(state.loans, (l) => l.due_this_month && !l.paid_this_month, "due_amount"));
+      fmt(sumBy(state.loans, (l) => l.due_this_month && !l.paid_this_month && !l.early_payoff_date, "due_amount"));
 
     const loans = sortedLoans();
     loans.forEach((loan, idx) => {
       const el = document.createElement("div");
-      el.className = "card";
+      el.className = loan.early_payoff_date ? "card card-closed" : "card";
       el.id = `loan-${loan.id}`;
       const isManual = loanSort === "manual";
       el.innerHTML = loanTemplate(loan, isManual, idx === 0, idx === loans.length - 1);
@@ -1200,6 +1205,7 @@
           ${reorderHtml}
           <div class="card-title-row">
             <span class="card-title-scroll"><span class="card-title" style="${isMaturingSoon ? "color:var(--critical);" : ""}">${escapeHtml(loan.name)}</span></span>
+            ${loan.early_payoff_date ? `<span class="loan-type-badge card-closed-badge">중도상환완료(${shortDate(loan.early_payoff_date)})</span>` : ""}
             ${loan.loan_type ? `<span class="loan-type-badge">${escapeHtml(loan.loan_type)}</span>` : ""}
             ${quarterMonths.length ? `<span class="loan-type-badge" style="color:var(--accent-purple);background:rgba(179,71,255,0.14);">분기납(${quarterMonths.join(",")}월)</span>` : ""}
           </div>
@@ -1402,6 +1408,7 @@
     }
 
     document.getElementById("loan-memo").value = loan ? loan.memo : "";
+    document.getElementById("loan-early-payoff-date").value = loan ? (loan.early_payoff_date || "") : "";
     loanModal.classList.add("open");
   }
   document.getElementById("btn-add-loan").addEventListener("click", () => openLoanModal(null));
@@ -1422,6 +1429,7 @@
       payment_months: document.getElementById("loan-payment-months").value.trim(),
       withdrawal_account: withdrawalSelect.value === CUSTOM_WITHDRAWAL ? withdrawalInput.value.trim() : withdrawalSelect.value,
       memo: document.getElementById("loan-memo").value.trim(),
+      early_payoff_date: document.getElementById("loan-early-payoff-date").value,
     };
     if (!payload.name) { alert("대출 이름을 입력하세요."); return; }
     const url = editingLoanId ? `/api/loans/${editingLoanId}` : "/api/loans";
