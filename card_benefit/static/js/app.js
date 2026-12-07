@@ -1211,7 +1211,6 @@
           </div>
         </div>
       </div>
-      ${loan.loan_account ? `<div class="loan-account-line">${escapeHtml(loan.loan_account)}</div>` : ""}
       <div class="benefit-top">
         <span class="loan-rate-big">${rateText}</span>
         <span class="benefit-remaining-wrap">
