@@ -1209,9 +1209,9 @@
             ${loan.loan_type ? `<span class="loan-type-badge">${escapeHtml(loan.loan_type)}</span>` : ""}
             ${quarterMonths.length ? `<span class="loan-type-badge" style="color:var(--accent-purple);background:rgba(179,71,255,0.14);">분기납(${quarterMonths.join(",")}월)</span>` : ""}
           </div>
-          ${loan.loan_account ? `<div class="loan-account-line">대출계좌 ${escapeHtml(loan.loan_account)}</div>` : ""}
         </div>
       </div>
+      ${loan.loan_account ? `<div class="loan-account-line">${escapeHtml(loan.loan_account)}</div>` : ""}
       <div class="benefit-top">
         <span class="loan-rate-big">${rateText}</span>
         <span class="benefit-remaining-wrap">
