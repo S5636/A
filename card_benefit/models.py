@@ -826,6 +826,14 @@ _AMOUNT_RE = re.compile(r"([\d][\d,]*)\s*원")
 # - "원" 매칭이 실패하면 "숫자 바로 뒤에 잔액"이 오는 모양도 금액으로 본다.
 _AMOUNT_BEFORE_BALANCE_RE = re.compile(r"([\d][\d,]*)\s*잔액")
 _LAST4_RE = re.compile(r"\(([\d*]{4})\)")
+# "[신한카드 1544-7000]"처럼 카드 뒷자리를 괄호가 아니라 대괄호 안에
+# "XXXX-XXXX"로 적어서 알림 맨 끝에 붙이는 카드사도 있다 - 위 괄호 전용
+# 정규식으로는 아예 못 잡아서 last4가 빈 채로 남고, 그러면 "어떤 혜택에
+# 쓴 결제인가요" 모달에서 카드가 실제로 쓰인 카드가 아니라 그냥 목록
+# 맨 처음 카드로 기본 선택돼버린다(실제로 재현됨 - 코웨이 렌탈 결제가
+# 전혀 다른 카드의 사용내역으로 잘못 들어갈 뻔함). 위에서 못 찾았을
+# 때만 보조로 쓴다 - 닫는 대괄호 바로 앞 숫자 4자리를 뒷자리로 본다.
+_LAST4_BRACKET_RE = re.compile(r"(\d{4})\s*\]")
 _ISSUER_HINTS = [
     "신한카드", "KB국민카드", "국민카드", "삼성카드", "현대카드", "롯데카드", "하나카드",
     "우리카드", "NH농협카드", "농협카드", "비씨카드", "BC카드", "씨티카드",
@@ -865,6 +873,10 @@ def parse_notification(text: str) -> dict:
 
     last4_match = _LAST4_RE.search(text)
     last4 = last4_match.group(1) if last4_match else ""
+    if not last4:
+        bracket_matches = list(_LAST4_BRACKET_RE.finditer(text))
+        if bracket_matches:
+            last4 = bracket_matches[-1].group(1)
 
     issuer = ""
     for hint in _ISSUER_HINTS:
