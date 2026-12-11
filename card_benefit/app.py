@@ -1717,6 +1717,24 @@ def apply_startup_data_fixes():
                 cleaned_memo = loan_row["memo"].replace(placeholder_text, "").strip(" \n-")
                 conn.execute("UPDATE loans SET memo = ? WHERE id = ?", (cleaned_memo, loan_row["id"]))
 
+        # "케이뱅크 신용대출(만기일시)"에 2026-12-11 140,000원이 "알림
+        # 자동확인"으로 잘못 들어갔다 - 실제로는 케이뱅크 듀얼K입출금통장
+        # 으로 들어온 입금(사용자가 IBK 계좌에서 자기 돈을 옮긴 내부
+        # 이체)인데, "입출금통장"이라는 계좌 종류 이름 안의 "출금"
+        # 글자 때문에 입금이 아니라고 잘못 판단돼 대출 상환으로 잡혔다
+        # (지금은 고침). 만기일시상환이라 이 건이 있든 없든 잔액은 원래
+        # 28,000,000원 그대로였으니 잔액은 안 건드리고 그 내역 한 줄만
+        # 지운다 - 이미 지워진 뒤엔 다시 실행해도 안전함(멱등).
+        kbank_loan = conn.execute(
+            "SELECT id FROM loans WHERE name LIKE '%케이뱅크%신용대출%만기일시%'"
+        ).fetchone()
+        if kbank_loan:
+            conn.execute(
+                "DELETE FROM loan_payments WHERE loan_id = ? AND paid_at = '2026-12-11' "
+                "AND amount = 140000 AND memo = '알림 자동확인'",
+                (kbank_loan["id"],),
+            )
+
         conn.commit()
     except Exception:
         pass
@@ -1917,7 +1935,15 @@ def _is_deposit_not_withdrawal(text):
     "잔액"이라는 단어 하나 때문에 대출 상환(돈이 나가는 거래) 매칭
     대상으로 잘못 걸릴 수 있다(실제로 재현됨 - 거래처가 보낸 전자금융
     입금이 대출 상환으로 두 번이나 잘못 기록됨). "입금"이 있는데
-    "출금"은 없으면 방향 자체가 반대인 거래라 상환일 수가 없다."""
+    "출금"은 없으면 방향 자체가 반대인 거래라 상환일 수가 없다.
+
+    그런데 "듀얼K입출금통장"처럼 계좌 종류 이름 자체에 "입출금"이 들어있는
+    은행도 있어서, 순수 입금 알림인데도 "출금"이라는 글자가 계좌 이름
+    안에 우연히 끼어있어서(가 "입출금"의 일부라서) 입금이 아니라고 잘못
+    판단될 수 있다(실제로 재현됨 - 케이뱅크 듀얼K입출금통장으로 들어온
+    140,000원 입금이 대출 상환으로 잘못 기록됨). "입출금"이라는 계좌
+    종류 이름은 먼저 지우고 나서 "출금"이 남아있는지를 본다."""
+    text = text.replace("입출금", "")
     return "입금" in text and "출금" not in text
 
 
