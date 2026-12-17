@@ -2149,18 +2149,34 @@ def _loan_amount_matches(loan, amount):
     방식)은 애초에 설계상 매달 금액이 달라지는 구조라, 거치식/만기일시
     상환과 똑같이 넓게 봐야 한다(실제로 기업일반운전자금대출에서 등록값
     110,000원과 실제 알림 109,837원이 달에 따라 계속 달라질 수 있다고
-    사용자가 확인해줌) - "원리금균등"은 여기 안 걸리게 먼저 확인한다."""
-    if not loan["monthly_payment"]:
+    사용자가 확인해줌) - "원리금균등"은 여기 안 걸리게 먼저 확인한다.
+
+    "거치식" 대출은 거치기간이 끝나면 이자만 내다가 원금까지 같이
+    내는 걸로 실제 납입액이 확 뛴다. 그런데 등록해둔 "월상환액"은
+    거치기간 중(이자만 낼 때) 금액 그대로 방치되기 쉽다(실제로 재현됨
+    - 소상공인시장진흥기금: 거치기간엔 6,000원만 내다가 거치기간
+    종료(repayment_start_date) 이후론 매달 79,000원대를 내는데,
+    등록값은 6,000원에 그대로 멈춰있어서 20% 허용오차로도 전혀 못
+    따라가 두 달 연속 매칭 실패함). 화면의 "당월 상환 금액"은 이미
+    repayment_start_date가 지나면 예상 상환표(_amortization_table)의
+    이번 회차 금액을 쓰는데, 매칭은 그 계산을 안 쓰고 등록값만 봐서
+    둘이 서로 다른 기준으로 따로 놀고 있었다. 예상 상환표가 있으면
+    (거치기간이 끝나 실제 상환이 시작된 경우) 그 이번 회차 금액을
+    기준으로 삼고, 없으면(거치기간 중이거나 애초에 표를 못 만드는
+    대출) 등록값을 그대로 쓴다 - 화면 표시와 똑같은 기준으로 맞춘다."""
+    amortization = _amortization_table(loan)
+    effective_payment = amortization[0]["payment"] if amortization else loan["monthly_payment"]
+    if not effective_payment:
         return False
-    diff = abs(loan["monthly_payment"] - amount)
+    diff = abs(effective_payment - amount)
     rtype = loan["repayment_type"] or ""
     if (
         rtype == "만기일시상환"
         or rtype.startswith("거치식")
         or ("원금균등" in rtype and "원리금균등" not in rtype)
     ):
-        return diff <= max(1, loan["monthly_payment"] * 0.2)
-    return diff <= max(1000, loan["monthly_payment"] * 0.01)
+        return diff <= max(1, effective_payment * 0.2)
+    return diff <= max(1000, effective_payment * 0.01)
 
 
 def _try_auto_match_loan_amount_date(conn, inbox_id):
