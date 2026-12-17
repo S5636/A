@@ -2105,7 +2105,19 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     # 판단할 근거 자체가 없으니(= 네 가지 중 하나를 확인할 수 없으니)
     # 봐주지 않고 아예 후보에서 뺀다 - 계좌만 맞으면 통과시키는 예외를
     # 두지 않는다.
-    matches = [l for l in matches if l["monthly_payment"] and _loan_amount_matches(l, item["amount"])]
+    #
+    # 다만 계좌(+이름/문구)만으로 이미 다른 대출과 안 겹치고 유일하게
+    # 하나로 좁혀졌는데, 그 대출이 거치식/만기일시/원금균등처럼 매달
+    # 실제 금액이 원래 바뀌는 종류면 얘기가 다르다 - 연체까지 겹치면
+    # 연체이자가 붙어서 그 달만 특히 더 늘어날 수도 있어서, 아무리
+    # 허용오차를 넓혀도 못 따라잡는 경우가 생긴다(사용자가 직접 지적:
+    # "금액은 조금씩 바뀌고 연체해도 늘어나는데"). 이미 계좌로 유일하게
+    # 특정된 상태라 다른 대출과 헷갈릴 위험도 없으니, 이런 대출은 금액
+    # 확인 자체를 생략한다.
+    if len(matches) == 1 and _is_variable_amount_loan_type(matches[0]["repayment_type"]):
+        pass
+    else:
+        matches = [l for l in matches if l["monthly_payment"] and _loan_amount_matches(l, item["amount"])]
     # 날짜도 똑같이 엄격하게 본다 - 계좌/금액이 맞아떨어져도 그 대출의
     # 상환일과 동떨어진 날짜면 같은 통장에서 나간 별개의 거래일 가능성이
     # 높다. 상환일이 31일처럼 그 달에 없는 날짜일 수 있어서(11월은
@@ -2169,14 +2181,26 @@ def _loan_amount_matches(loan, amount):
     if not effective_payment:
         return False
     diff = abs(effective_payment - amount)
-    rtype = loan["repayment_type"] or ""
-    if (
+    if _is_variable_amount_loan_type(loan["repayment_type"]):
+        return diff <= max(1, effective_payment * 0.2)
+    return diff <= max(1000, effective_payment * 0.01)
+
+
+def _is_variable_amount_loan_type(rtype):
+    """만기일시상환(이자만)/거치식(거치기간 전후 금액이 확 바뀜)/원금균등
+    (원금은 고정이어도 총 납입액은 매달 줄어듦) - 이 세 종류는 설계상
+    매달 실제 금액이 원래 바뀐다. 연체까지 겹치면(연체이자가 붙어서)
+    그 달만 특히 더 늘어날 수도 있어서, 아무리 허용오차를 넓혀도 고정폭
+    (%든 원이든)으로는 못 따라잡는 경우가 생긴다(사용자가 직접 지적함:
+    "금액은 조금씩 바뀌고 연체해도 늘어나는데"). _loan_amount_matches의
+    허용오차 분기뿐 아니라, 계좌로 이미 유일하게 특정된 경우 금액 확인
+    자체를 건너뛸지 판단하는 데도 똑같은 기준을 쓴다."""
+    rtype = rtype or ""
+    return (
         rtype == "만기일시상환"
         or rtype.startswith("거치식")
         or ("원금균등" in rtype and "원리금균등" not in rtype)
-    ):
-        return diff <= max(1, effective_payment * 0.2)
-    return diff <= max(1000, effective_payment * 0.01)
+    )
 
 
 def _try_auto_match_loan_amount_date(conn, inbox_id):
