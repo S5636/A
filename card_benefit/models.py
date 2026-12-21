@@ -910,10 +910,47 @@ def parse_notification(text: str) -> dict:
                 merchant = line
                 break
 
+    # 1.8순위: 카드사 앱 "상세내역" 화면을 통째로 캡처/업로드하면("영수증"/
+    # "결제정보"/"승인상태" 등 항목명과 값이 한 줄씩 번갈아 나오는 형식,
+    # 보통 위에 한 번 아래에 "이용현황" 등으로 또 한 번, 가맹점명이 두 번
+    # 나온다) 아래 2순위(마지막 줄 추정)가 "총 금액"/"결제정보" 같은 항목
+    # 이름을 가맹점으로 잘못 집는다(실제로 재현됨). "영수증"/"결제정보"
+    # 같은 화면 항목명을 전부 나열해서 걸러내는 건 끝이 없으니, 대신
+    # 이 화면 특유의 패턴(가맹점명이 두 번 나온다)을 이용한다 - 금액
+    # 줄이 아니면서 텍스트 안에 두 번 이상 나오는 줄이 있으면(화면
+    # 항목명은 보통 한 번만 나옴) 그중 제일 먼저 나온 줄을 가맹점으로
+    # 본다.
+    if not merchant:
+        seen_counts = {}
+        for line in lines:
+            if (
+                not line
+                or re.match(r"^[\d,]+\s*원$", line)
+                or any(k in line for k in _NOISE_KEYWORDS)
+                or _KAKAO_TIMESTAMP_RE.match(line)
+            ):
+                continue
+            seen_counts[line] = seen_counts.get(line, 0) + 1
+        for line in lines:
+            if seen_counts.get(line, 0) >= 2:
+                merchant = line
+                break
+
     # 2순위: 라벨이 없는 알림 형식이면, 노이즈 키워드가 없는 마지막 줄을 추정한다.
+    # 카드사 앱 "상세내역" 화면을 통째로 캡처/업로드한 경우("영수증"/
+    # "결제정보"/"승인상태" 등 항목명과 값이 한 줄씩 번갈아 나오는 형식)엔
+    # 마지막 줄이 "5,500원"처럼 금액 그 자체일 때가 있다 - 노이즈 키워드엔
+    # 안 걸리지만 가맹점명일 수가 없는 줄이라(실제로 재현됨 - 가맹점명
+    # "커넥티드카서비스"가 중간에 있는데도 맨 끝의 "5,500원"이 가맹점으로
+    # 잘못 뽑힘), 숫자·쉼표·"원"으로만 된 줄도 같이 건너뛴다.
     if not merchant:
         for line in reversed(lines):
-            if not line or any(k in line for k in _NOISE_KEYWORDS) or _KAKAO_TIMESTAMP_RE.match(line):
+            if (
+                not line
+                or any(k in line for k in _NOISE_KEYWORDS)
+                or _KAKAO_TIMESTAMP_RE.match(line)
+                or re.match(r"^[\d,]+\s*원$", line)
+            ):
                 continue
             merchant = line
             break
