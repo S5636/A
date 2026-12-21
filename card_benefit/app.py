@@ -1939,6 +1939,22 @@ def apply_startup_data_fixes():
                     (br["id"],),
                 )
 
+        # 일회성 보정: 사용자가 2026-12-21에 "우리은행 대출" 기간연장 확인
+        # 화면(대출금액 3,700,000원, 금리 4.02%(신잔액기준COFIX+1.00%),
+        # 만기일 2028.01.18)을 직접 보여줘서 그 값 그대로 반영한다. 다음
+        # 확인(서버 코드 타임스탬프가 이 커밋 이후로 넘어간 뒤) 받으면
+        # 이 블록은 지운다 - current_balance는 평소 상환 기록으로 계속
+        # 바뀌는 값이라, 이 보정을 영구히 남겨두면 나중에 실제로 상환해서
+        # 잔액이 줄어도 재시작할 때마다 다시 3,700,000원으로 되돌려버리는
+        # 사고(이번 세션에 이미 겪었던 것과 같은 종류)로 이어지기 때문.
+        woori = conn.execute("SELECT id FROM loans WHERE name LIKE '%우리은행%'").fetchall()
+        if len(woori) == 1:
+            conn.execute(
+                "UPDATE loans SET interest_rate = 4.02, end_date = '2028-01-18', current_balance = 3700000 "
+                "WHERE id = ? AND (interest_rate != 4.02 OR end_date != '2028-01-18' OR current_balance != 3700000)",
+                (woori[0]["id"],),
+            )
+
         conn.commit()
     except Exception:
         pass
