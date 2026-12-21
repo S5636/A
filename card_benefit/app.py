@@ -1955,6 +1955,39 @@ def apply_startup_data_fixes():
                 (woori[0]["id"],),
             )
 
+        # "LGU+ 통신요금 인터넷"(등록 카드 씨티) 내역에 2026년 8월 KB카드
+        # "인터넷상거래-(주..." 결제 5건(금액이 4,460~50,000원으로 서로
+        # 다 다름, 같은 이틀 사이에 5건 - 한 달에 한 번 나가는 인터넷
+        # 요금일 수가 없음)이 잘못 묶여있던 걸 발견(사용자가 직접 확인:
+        # "도라이냐진짜"). "인터넷상거래"는 KB카드가 온라인 결제 전반에
+        # 붙이는 일반 라벨이라, 지금은 이미 고쳐진 2차(이름/별칭) 매칭이
+        # 예전엔 "인터넷"이라는 이 항목 이름의 일부 글자만 보고(금액
+        # 검증 없이) 전부 끌어왔던 것으로 보인다(지금 코드는 변동금액
+        # 카테고리가 아니면 2차도 금액까지 정확히 같아야 하므로 새 알림은
+        # 이제 이렇게 안 묶임 - 실제로 가장 최근 11월 24일 건은 정상
+        # 매칭돼 있음). 과거에 이미 잘못 묶인 이 5건만 풀고, KIA
+        # 커넥트 때와 같은 방식으로 재매칭 방지를 위해 제외 목록에도
+        # 추가한다.
+        lgu_internet = conn.execute(
+            "SELECT id, excluded_merchants FROM recurring_payments WHERE name = 'LGU+ 통신요금 인터넷'"
+        ).fetchone()
+        if lgu_internet:
+            wrong_rows = conn.execute(
+                "SELECT id, merchant FROM inbox_items WHERE recurring_id = ? AND merchant LIKE '%인터넷상거래%'",
+                (lgu_internet["id"],),
+            ).fetchall()
+            if wrong_rows:
+                existing = [m for m in (lgu_internet["excluded_merchants"] or "").split("\n") if m]
+                for wr in wrong_rows:
+                    conn.execute("UPDATE inbox_items SET recurring_id = NULL WHERE id = ?", (wr["id"],))
+                    merchant_key = _merchant_base(wr["merchant"])
+                    if merchant_key not in existing:
+                        existing.append(merchant_key)
+                conn.execute(
+                    "UPDATE recurring_payments SET excluded_merchants = ? WHERE id = ?",
+                    ("\n".join(existing), lgu_internet["id"]),
+                )
+
         conn.commit()
     except Exception:
         pass
