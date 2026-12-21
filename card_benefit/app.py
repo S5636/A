@@ -1434,6 +1434,18 @@ def _try_auto_match(conn, inbox_id, fk_column, table, amount_column, name_column
         method_last4 = rp_last4(rp)
         return not (method_last4 and item["last4"] and not card_codes_match(method_last4, item["last4"]))
 
+    def is_fx_billed_item():
+        # Claude 구독처럼 해외 통화(USD 등)로 결제되는 구독은 카드사가
+        # 그때그때 환율로 원화 환산해서 청구하므로, 등록해둔 amount는
+        # 그냥 지난달 환산액일 뿐이고 이번 달 금액은 거의 매번 다르다
+        # (실제 사례: 22.00달러 구독인데 원화 청구액이 달마다 바뀌어서
+        # "되던 게 안 되고" 매달 자동매칭이 깨짐). 가맹점 하나하나를
+        # "해외결제"라고 등록해둘 필요 없이, 해외결제 알림엔 어느
+        # 카드사든 공통으로 "해외이용"/"현지통화" 같은 표현이 찍히므로
+        # 알림 원문에 그 표현이 있으면 이 알림 자체를 변동금액으로 본다.
+        raw = item["raw_text"] or ""
+        return any(marker in raw for marker in ("해외이용", "해외결제", "현지통화"))
+
     def is_variable_amount(rp):
         # 도시가스/전기세처럼 매달 청구 금액이 바뀌는 고정지출(카테고리
         # "주거/관리비", 또는 전기세를 따로 모아둔 "마귀" 분류)은 등록된
@@ -1442,7 +1454,10 @@ def _try_auto_match(conn, inbox_id, fk_column, table, amount_column, name_column
         # 등록 금액 3,000원과 우연히 같아서 잘못 묶인 실제 사고)가 금액만
         # 보고 잘못 묶이면 안 된다. 그래서 이런 항목은 금액 매칭 후보에서
         # 아예 빼고 이름/별칭 매칭만 쓴다. (insurances 테이블에는 category
-        # 컬럼이 없으므로 보험료는 이 예외 대상이 아니다.)
+        # 컬럼이 없으므로 보험료는 이 예외 대상이 아니다.) 해외결제 알림도
+        # 카테고리와 상관없이 같은 이유로 여기 포함한다.
+        if is_fx_billed_item():
+            return True
         try:
             return rp["category"] in ("주거/관리비", "마귀")
         except (IndexError, KeyError):
