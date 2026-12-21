@@ -1770,6 +1770,31 @@ def apply_startup_data_fixes():
                 "UPDATE inbox_items SET recurring_id = NULL WHERE recurring_id = ? AND amount != ?",
                 (kia_connect["id"], kia_connect["amount"]),
             )
+            # 금액(5,500원)은 등록값과 우연히 똑같지만 실제로는 전혀
+            # 무관한 맥도날드 결제 - 사용자가 직접 확인해줌("해제."). 그냥
+            # recurring_id만 NULL로 돌리면, 바로 이어서 실행되는
+            # _retry_auto_match_all_pending()이 금액이 정확히 같다는
+            # 이유만으로 같은 재시작 안에서 또 다시 묶어버린다(이미 한
+            # 번 겪은 사고와 똑같은 구조 - "해제"를 직접 누른 것과 똑같이
+            # 가맹점명을 제외 목록에도 넣어야 다시 안 묶인다).
+            mcd_items = conn.execute(
+                "SELECT id, merchant FROM inbox_items WHERE recurring_id = ? AND merchant LIKE '%맥도날드%'",
+                (kia_connect["id"],),
+            ).fetchall()
+            if mcd_items:
+                excluded_row = conn.execute(
+                    "SELECT excluded_merchants FROM recurring_payments WHERE id = ?", (kia_connect["id"],)
+                ).fetchone()
+                existing = [m for m in (excluded_row["excluded_merchants"] or "").split("\n") if m]
+                for mcd_item in mcd_items:
+                    conn.execute("UPDATE inbox_items SET recurring_id = NULL WHERE id = ?", (mcd_item["id"],))
+                    merchant_key = _merchant_base(mcd_item["merchant"])
+                    if merchant_key not in existing:
+                        existing.append(merchant_key)
+                conn.execute(
+                    "UPDATE recurring_payments SET excluded_merchants = ? WHERE id = ?",
+                    ("\n".join(existing), kia_connect["id"]),
+                )
 
         conn.commit()
     except Exception:
@@ -2024,8 +2049,13 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     # -3,000,000원"처럼 "출금"/"잔액"만 쓰는 은행 알림 형식도 있다. "대출"은
     # 여기 안 넣는다 - "장기카드대출(카드론)"/"단기카드대출(현금서비스)"
     # 처럼 카드 결제 알림에도 나오는 단어라 넣으면 카드 거래가 대출로
-    # 잘못 매칭 시도될 수 있다.
-    if not any(k in text for k in ("통장", "계좌", "출금", "잔액")):
+    # 잘못 매칭 시도될 수 있다. 토스뱅크는 아예 "통장"/"계좌"/"출금"/
+    # "잔액" 중 아무것도 없이 "사잇돌대출(1980)의 원금과 이자 45,904원을
+    # 냈어요"처럼 문장으로만 알려주는 형식을 쓴다(실제로 재현됨 - 계좌
+    # 번호까지 정확히 등록돼 있었는데 이 네 단어가 하나도 없어서 매칭
+    # 자체를 시도조차 안 했음). "원리금"/"원금과 이자"는 카드 결제
+    # 알림엔 안 나오는 대출 특유의 표현이라 추가해도 안전하다.
+    if not any(k in text for k in ("통장", "계좌", "출금", "잔액", "원리금", "원금과 이자")):
         return False
     if _is_loan_reminder_text(text):
         return False
@@ -2280,7 +2310,7 @@ def _try_auto_match_loan_amount_date(conn, inbox_id):
     if not item or not item["amount"]:
         return False
     text = f"{item['merchant'] or ''} {item['raw_text'] or ''}"
-    if not any(k in text for k in ("통장", "계좌", "출금", "잔액")):
+    if not any(k in text for k in ("통장", "계좌", "출금", "잔액", "원리금", "원금과 이자")):
         return False
     if _is_loan_reminder_text(text):
         return False
@@ -5868,7 +5898,7 @@ def _build_inbox_account_diag_text():
         lines = ["[대출 계좌 알림 진단] 최근 300건 중 계좌 알림 특유 단어가 있는 것만"]
         for r in rows:
             text = f"{r['merchant'] or ''} {r['raw_text'] or ''}"
-            if not any(k in text for k in ("통장", "계좌", "출금", "잔액")) or _is_deposit_not_withdrawal(text):
+            if not any(k in text for k in ("통장", "계좌", "출금", "잔액", "원리금", "원금과 이자")) or _is_deposit_not_withdrawal(text):
                 continue
             lines.append(
                 f"id={r['id']} status={r['status']} amount={r['amount']} card_id={r['card_id']} "
@@ -7258,7 +7288,7 @@ def _reopen_amountless_loan_account_matches():
         reopened = 0
         for r in rows:
             text = f"{r['merchant'] or ''} {r['raw_text'] or ''}"
-            if not any(k in text for k in ("통장", "계좌", "출금", "잔액")) or _is_deposit_not_withdrawal(text):
+            if not any(k in text for k in ("통장", "계좌", "출금", "잔액", "원리금", "원금과 이자")) or _is_deposit_not_withdrawal(text):
                 continue
             already_recorded = conn.execute(
                 "SELECT 1 FROM loan_payments WHERE source_inbox_id = ?", (r["id"],)
