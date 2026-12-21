@@ -1308,6 +1308,22 @@ def _extract_method_last4(payment_method):
     return m.group(1) if m else ""
 
 
+_BUNDLED_TRANSFER_RE = re.compile(r"자동이체\s*\d+\s*(개|건)|\d+\s*(개|건)\s*(의\s*)?자동이체")
+
+
+def _is_bundled_multi_transfer(raw_text):
+    """은행 앱이 "자동이체 2개로 75,000원 나가요."처럼 서로 다른 자동이체
+    여러 건을 하나의 알림으로 묶어서 보내는 경우가 있다(실제로 재현됨 -
+    가맹점명이 아예 없고 금액도 그 여러 건의 합계일 뿐인데, 우연히 어느
+    고정지출의 등록 금액과 같아서 전부 그 하나로 자동매칭돼버림). 이런
+    알림은 특정 가맹점 하나가 아니라 여러 건이 합쳐진 거라, 아무리 금액이
+    맞아도 어느 한 항목으로 돌리면 그 항목 금액이 부풀려지고 같이 묶인
+    다른 자동이체는 영영 추적이 안 된다. "자동이체 N개/건"처럼 여러 건이
+    합쳐졌다는 표현이 보이면 아무리 다른 조건이 맞아도 자동매칭을 하지
+    않고 사람이 직접 내역을 나눠서 기록하게 둔다."""
+    return bool(_BUNDLED_TRANSFER_RE.search(raw_text or ""))
+
+
 def _merchant_base(merchant):
     """가맹점명을 "해제" 시 기억해둘 때/나중에 비교할 때 쓰는 정규화 형태로
     만든다. "가맹점명: ㈜골프존" 같은 접두어, ㈜/(주) 표기 차이, 공백만
@@ -1869,6 +1885,27 @@ def apply_startup_data_fixes():
                         ("\n".join(kept), r["id"]),
                     )
 
+        # "자동이체 2개로 75,000원 나가요."처럼 서로 다른 자동이체 여러 건이
+        # 하나로 합쳐진 알림이, 그 합계 금액이 우연히 등록된 고정지출의
+        # 금액과 같아서 통째로 잘못 묶여있던 과거 건을 푼다(실제 재현된
+        # 사례: "LGU+ 통신요금 휴대폰"에 75,000원으로 묶임). 앞으로는
+        # _is_bundled_multi_transfer 가드로 이런 알림 자체가 애초에
+        # 자동매칭 대상에서 빠지지만, 이미 잘못 묶인 과거 건은 코드를
+        # 고쳐도 저절로 안 풀리므로 여기서 한 번 정리한다. 특정 가맹점
+        # 하나로 좁히지 않고 일반적으로 찾는다 - "여러 건이 합쳐졌다"는
+        # 신호 자체가 항상 틀린 매칭이라는 뜻이라, KIA 커넥트 때와 달리
+        # 범위를 좁힐 필요가 없다(합쳐진 알림이 어쩌다 진짜 맞는 경우란
+        # 있을 수 없음).
+        bundled_rows = conn.execute(
+            "SELECT id, raw_text FROM inbox_items WHERE recurring_id IS NOT NULL OR insurance_id IS NOT NULL"
+        ).fetchall()
+        for br in bundled_rows:
+            if _is_bundled_multi_transfer(br["raw_text"]):
+                conn.execute(
+                    "UPDATE inbox_items SET recurring_id = NULL, insurance_id = NULL WHERE id = ?",
+                    (br["id"],),
+                )
+
         conn.commit()
     except Exception:
         pass
@@ -2420,80 +2457,26 @@ def _try_auto_match_loan_amount_date(conn, inbox_id):
     return True
 
 
-def _try_auto_match_no_benefit_history(conn, inbox_id):
-    """코웨이 렌탈처럼 적용되는 카드 혜택이 아예 없는 고정 지출은 대출도
-    고정지출/보험 등록도 아니라서(그냥 매달 똑같이 나가는 카드값), 위
-    세 매칭이 전부 못 잡고 매번 "어떤 혜택에 쓴 결제인가요?" 큐까지
-    올라와서 매달 똑같이 "혜택 없음"을 수동으로 눌러야 했다(실제 사용자
-    지적: "코웨이는 매달 나가는 돈도 똑같고 나가는 카드도 똑같고 이름도
-    똑같은데 왜 자동이 안 되냐"). 같은 가맹점(_merchant_base 기준)·같은
-    금액·같은 카드로 "혜택 없음" 처리된 이력이 최근 연달아 2번 이상
-    있으면(한 번의 실수/예외적 선택으로 영원히 고정되는 걸 막기 위해
-    최소 2회를 요구) 안정적인 패턴으로 보고 이번 알림도 자동으로 같은
-    카드의 "혜택 없음"으로 처리한다.
-
-    혜택이 실제로 적립되는(assigned) 건은 자동 재현 대상에서 뺀다 -
-    1일1회 제한/월 적립한도 같은 계산이 끼어 있어서 그대로 반복 적용하면
-    틀릴 수 있다. "혜택 없음"은 "이 결제엔 적용되는 혜택이 없다"는
-    사실 하나뿐이라 매달 똑같이 반복돼도 안전하다.
-
-    card_id가 NULL인 no_benefit 이력(대출 상환 자동매칭이 남긴 것 -
-    _mark_loan_paid_from_inbox 참고)은 카드 결제가 아니므로 역사 후보에서
-    제외한다."""
-    item = conn.execute(
-        "SELECT * FROM inbox_items WHERE id = ? AND status = 'pending' AND recurring_id IS NULL "
-        "AND insurance_id IS NULL AND automatch_excluded = 0",
-        (inbox_id,),
-    ).fetchone()
-    if not item or not item["amount"] or not item["merchant"]:
-        return False
-
-    merchant_base = _merchant_base(item["merchant"])
-    if not merchant_base:
-        return False
-
-    history = conn.execute(
-        "SELECT * FROM inbox_items WHERE id != ? AND status = 'no_benefit' AND card_id IS NOT NULL "
-        "AND amount = ? AND deleted_at IS NULL ORDER BY occurred_at DESC, id DESC LIMIT 5",
-        (inbox_id, item["amount"]),
-    ).fetchall()
-    matches = [h for h in history if _merchant_base(h["merchant"]) == merchant_base]
-    if len(matches) < 2:
-        return False
-    recent_two = matches[:2]
-    card_ids = {h["card_id"] for h in recent_two}
-    if len(card_ids) != 1:
-        return False
-    card_id = recent_two[0]["card_id"]
-    if item["last4"]:
-        card = conn.execute("SELECT last4 FROM cards WHERE id = ?", (card_id,)).fetchone()
-        if card and card["last4"] and not card_codes_match(card["last4"], item["last4"]):
-            return False
-
-    conn.execute(
-        "UPDATE inbox_items SET status = 'no_benefit', card_id = ? WHERE id = ?",
-        (card_id, inbox_id),
-    )
-    return True
-
-
 def _try_auto_match_all(conn, inbox_id):
     """대출/고정지출/보험 자동매칭 전체를 정해진 우선순위로 한 번에
     시도한다: 대출 은행명 텍스트(가장 확실) → 고정지출 → 보험(가맹점명까지
     보는 구체적 매칭) → 대출 금액+날짜(가장 느슨함, 보험료 등과 금액이
-    우연히 겹칠 수 있어서 마지막 수단) → 혜택 없음 반복 이력(가장 마지막
-    수단 - 위 셋 다 아니면서 매달 똑같이 "혜택 없음"으로 처리돼온 카드결제).
-    실시간 알림 처리/엑셀 업로드/대출·고정지출·보험 탭의 "자동 매칭" 버튼이
-    전부 이 함수 하나만 쓴다 - 예전엔 호출하는 곳마다 순서가 다르거나
-    (엑셀 업로드는 대출 매칭 자체가 빠져있었음) 자기 탭만 보고 재시도해서,
-    같은 알림이 어느 경로로 처리되느냐에 따라 다르게(엉뚱하게) 배정될 수
-    있었다. 입구를 하나로 합쳐서 그런 사고를 구조적으로 막는다."""
+    우연히 겹칠 수 있어서 마지막 수단). 실시간 알림 처리/엑셀 업로드/
+    대출·고정지출·보험 탭의 "자동 매칭" 버튼이 전부 이 함수 하나만 쓴다 -
+    예전엔 호출하는 곳마다 순서가 다르거나(엑셀 업로드는 대출 매칭 자체가
+    빠져있었음) 자기 탭만 보고 재시도해서, 같은 알림이 어느 경로로
+    처리되느냐에 따라 다르게(엉뚱하게) 배정될 수 있었다. 입구를 하나로
+    합쳐서 그런 사고를 구조적으로 막는다. 여러 자동이체가 하나로 합쳐진
+    알림(_is_bundled_multi_transfer)은 어느 매칭 기준으로도 특정 항목
+    하나로 단정할 수 없으므로, 다른 조건이 다 맞아도 맨 앞에서 거른다."""
+    item = conn.execute("SELECT raw_text FROM inbox_items WHERE id = ?", (inbox_id,)).fetchone()
+    if item and _is_bundled_multi_transfer(item["raw_text"]):
+        return False
     return (
         _try_auto_match_loan_account_text(conn, inbox_id)
         or _try_auto_match_recurring(conn, inbox_id)
         or _try_auto_match_insurance(conn, inbox_id)
         or _try_auto_match_loan_amount_date(conn, inbox_id)
-        or _try_auto_match_no_benefit_history(conn, inbox_id)
     )
 
 
