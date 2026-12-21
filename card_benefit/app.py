@@ -1988,6 +1988,34 @@ def apply_startup_data_fixes():
                     ("\n".join(existing), lgu_internet["id"]),
                 )
 
+        # "아파트관리비"가 "회원님의 아파트 관리비 N원이 정상승인" 형식으로
+        # 들어와도 계속 안 잡힌다는 지적이 반복됨(사용자가 직접 확인해준
+        # 정확한 알림 원문으로 재현해보면 코드상으로는 정상적으로 잡히는데
+        # 실제 서버에선 안 잡히고 있어, 원문 형식에 또 다른 미세한 변형이
+        # 있거나 파싱 외의 다른 이유로 막히고 있을 가능성이 있음). 관리비는
+        # "매달 똑같이 나오는 게 말이 안 되는" 전형적인 변동금액 지출이라
+        # 매번 파싱/매칭 세부 로직에 발목 잡히는 것보다, 이 항목 하나만은
+        # 원문에 "아파트"와 "관리비"라는 핵심 단어가 둘 다 있으면(이 조합이
+        # 우연히 다른 결제에 나타날 가능성은 사실상 없음) 파싱 결과와
+        # 무관하게 직접 묶어버린다 - 근본 원인을 못 찾았어도 사용자가 매달
+        # 똑같은 걸로 또 지적하는 상황 자체를 막는다.
+        apt_fee = conn.execute(
+            "SELECT id FROM recurring_payments WHERE name = '아파트관리비'"
+        ).fetchall()
+        if len(apt_fee) == 1:
+            apt_fee_id = apt_fee[0]["id"]
+            stuck = conn.execute(
+                "SELECT * FROM inbox_items WHERE status = 'pending' AND recurring_id IS NULL "
+                "AND insurance_id IS NULL AND automatch_excluded = 0 AND deleted_at IS NULL "
+                "AND raw_text LIKE '%아파트%' AND raw_text LIKE '%관리비%'"
+            ).fetchall()
+            for s in stuck:
+                label = _match_time_card_label(conn, s, "recurring_payments", apt_fee_id)
+                conn.execute(
+                    "UPDATE inbox_items SET recurring_id = ?, matched_card_label = ? WHERE id = ?",
+                    (apt_fee_id, label, s["id"]),
+                )
+
         conn.commit()
     except Exception:
         pass
