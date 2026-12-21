@@ -427,7 +427,7 @@
     const logsOpen = openLogPanels.has(logKey);
     const logsHtml = history.length
       ? history.map((h) => `
-          <div class="log-item">
+          <div class="log-item" ${h.raw_text ? `title="${escapeHtml(h.raw_text)}"` : ""}>
             <span>${shortDate(h.occurred_at)} · ${h.merchant ? escapeHtml(h.merchant) + " " : ""}${fmt(h.amount)}원${h.card_label ? " · " + escapeHtml(h.card_label) : ""}</span>
             <span class="log-item-right">
               ${h.is_perf_excluded ? '<span class="perf-excluded-tag">실적 제외</span>' : ""}

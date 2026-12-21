@@ -1265,7 +1265,7 @@ def _attach_match_info(conn, rows, fk_column):
             if card_row:
                 perf_excluded_keywords = card_row["perf_excluded_keywords"]
         history = conn.execute(
-            f"""SELECT id, amount, merchant, occurred_at, last4, matched_card_label
+            f"""SELECT id, amount, merchant, occurred_at, last4, matched_card_label, raw_text
                FROM inbox_items WHERE {fk_column} = ? ORDER BY occurred_at DESC""",
             (r["id"],),
         ).fetchall()
@@ -1275,6 +1275,12 @@ def _attach_match_info(conn, rows, fk_column):
                 "amount": h["amount"],
                 "merchant": h["merchant"],
                 "occurred_at": h["occurred_at"],
+                # 알림 원문 그대로 - 폰 알림함에선 예전 알림이 지워져 없어도
+                # 여기엔 매칭 당시 원문이 영구히 남아있어서, 나중에 "이게
+                # 왜 여기로 묶였지" 확인할 때 다시 찾아 헤맬 필요가 없다
+                # (사용자가 직접 지적: "예전 거 지맘대로 불러온 건데 알림이
+                # 남아있겠냐").
+                "raw_text": h["raw_text"],
                 # 1순위: 매칭되는 순간 찍어둔 스냅샷(한 번 찍히면 절대 안
                 # 바뀜). 2순위(스냅샷이 없는 옛날 내역만): 그 알림 자체의
                 # 실제 last4로 지금 바로 조회 - 등록된 카드가 아니라 알림에
@@ -1507,7 +1513,19 @@ def _try_auto_match(conn, inbox_id, fk_column, table, amount_column, name_column
     merchant_lower = re.sub(r"[()\s]", "", item["merchant"].lower())
     name_matches = [
         rp for rp in active_rows
-        if not merchant_excluded(rp) and any(
+        if not merchant_excluded(rp)
+        # 가맹점명/별칭 매칭은 원래 "전기세처럼 금액이 매달 바뀌어서
+        # 금액으로는 아예 못 거르는 경우"를 위한 거다. 그런데 금액이
+        # 원래 고정인 항목(변동금액 카테고리가 아닌 경우)까지 여기로
+        # 새어 들어오면, 별칭 글자만 겹치면 금액은 전혀 안 보고 다
+        # 끌어온다 - 실제로 재현됨: "KIA 커넥트"(매달 정확히 5,500원)가
+        # 예전에 통신요금과 같이 청구되던 시절 별칭("LGU+ 통신요금")을
+        # 그대로 등록해뒀더니, 전혀 무관한 날짜·전혀 다른 금액(5,999원)의
+        # "즉시결제" 알림까지 매일 다 끌려들어옴(사용자가 직접 지적:
+        # "금액 정확히 5500인 것만 걸렀어야지"). 변동금액 카테고리가
+        # 아니면 금액까지 정확히 같을 때만 통과시킨다.
+        and (is_variable_amount(rp) or rp[amount_column] == item["amount"])
+        and any(
             tok.lower() in merchant_lower
             for tok in _safe_name_tokens(rp[name_column]) + _safe_name_tokens(rp["billing_alias"])
         )
