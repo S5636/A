@@ -1753,6 +1753,24 @@ def apply_startup_data_fixes():
                 (kbank_loan["id"],),
             )
 
+        # "KIA 커넥트"(매달 정확히 5,500원 고정)에 등록해뒀던 옛 별칭
+        # "LGU+ 통신요금"(통신요금에 같이 청구되던 시절 흔적) 때문에,
+        # 전혀 다른 금액(5,999원 "즉시결제")의 통신요금 알림까지 매일
+        # 다 끌려들어와 있었다(지금 코드는 고쳤지만 이미 쌓인 과거
+        # 내역은 그대로 남아있음 - 사용자가 직접 지적: "내가 직접 지울
+        # 거면 과거 내역을 너한테 왜 얘기하냐"). 등록 금액(5,500원)과
+        # 다른 금액으로 KIA 커넥트에 잘못 묶인 내역만 풀어준다 - 이미
+        # 풀린 뒤엔 recurring_id가 NULL이라 다시 걸릴 게 없어서
+        # 안전함(멱등).
+        kia_connect = conn.execute(
+            "SELECT id, amount FROM recurring_payments WHERE name = 'KIA 커넥트'"
+        ).fetchone()
+        if kia_connect:
+            conn.execute(
+                "UPDATE inbox_items SET recurring_id = NULL WHERE recurring_id = ? AND amount != ?",
+                (kia_connect["id"], kia_connect["amount"]),
+            )
+
         conn.commit()
     except Exception:
         pass
