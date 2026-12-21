@@ -2390,21 +2390,80 @@ def _try_auto_match_loan_amount_date(conn, inbox_id):
     return True
 
 
+def _try_auto_match_no_benefit_history(conn, inbox_id):
+    """코웨이 렌탈처럼 적용되는 카드 혜택이 아예 없는 고정 지출은 대출도
+    고정지출/보험 등록도 아니라서(그냥 매달 똑같이 나가는 카드값), 위
+    세 매칭이 전부 못 잡고 매번 "어떤 혜택에 쓴 결제인가요?" 큐까지
+    올라와서 매달 똑같이 "혜택 없음"을 수동으로 눌러야 했다(실제 사용자
+    지적: "코웨이는 매달 나가는 돈도 똑같고 나가는 카드도 똑같고 이름도
+    똑같은데 왜 자동이 안 되냐"). 같은 가맹점(_merchant_base 기준)·같은
+    금액·같은 카드로 "혜택 없음" 처리된 이력이 최근 연달아 2번 이상
+    있으면(한 번의 실수/예외적 선택으로 영원히 고정되는 걸 막기 위해
+    최소 2회를 요구) 안정적인 패턴으로 보고 이번 알림도 자동으로 같은
+    카드의 "혜택 없음"으로 처리한다.
+
+    혜택이 실제로 적립되는(assigned) 건은 자동 재현 대상에서 뺀다 -
+    1일1회 제한/월 적립한도 같은 계산이 끼어 있어서 그대로 반복 적용하면
+    틀릴 수 있다. "혜택 없음"은 "이 결제엔 적용되는 혜택이 없다"는
+    사실 하나뿐이라 매달 똑같이 반복돼도 안전하다.
+
+    card_id가 NULL인 no_benefit 이력(대출 상환 자동매칭이 남긴 것 -
+    _mark_loan_paid_from_inbox 참고)은 카드 결제가 아니므로 역사 후보에서
+    제외한다."""
+    item = conn.execute(
+        "SELECT * FROM inbox_items WHERE id = ? AND status = 'pending' AND recurring_id IS NULL "
+        "AND insurance_id IS NULL AND automatch_excluded = 0",
+        (inbox_id,),
+    ).fetchone()
+    if not item or not item["amount"] or not item["merchant"]:
+        return False
+
+    merchant_base = _merchant_base(item["merchant"])
+    if not merchant_base:
+        return False
+
+    history = conn.execute(
+        "SELECT * FROM inbox_items WHERE id != ? AND status = 'no_benefit' AND card_id IS NOT NULL "
+        "AND amount = ? AND deleted_at IS NULL ORDER BY occurred_at DESC, id DESC LIMIT 5",
+        (inbox_id, item["amount"]),
+    ).fetchall()
+    matches = [h for h in history if _merchant_base(h["merchant"]) == merchant_base]
+    if len(matches) < 2:
+        return False
+    recent_two = matches[:2]
+    card_ids = {h["card_id"] for h in recent_two}
+    if len(card_ids) != 1:
+        return False
+    card_id = recent_two[0]["card_id"]
+    if item["last4"]:
+        card = conn.execute("SELECT last4 FROM cards WHERE id = ?", (card_id,)).fetchone()
+        if card and card["last4"] and not card_codes_match(card["last4"], item["last4"]):
+            return False
+
+    conn.execute(
+        "UPDATE inbox_items SET status = 'no_benefit', card_id = ? WHERE id = ?",
+        (card_id, inbox_id),
+    )
+    return True
+
+
 def _try_auto_match_all(conn, inbox_id):
     """대출/고정지출/보험 자동매칭 전체를 정해진 우선순위로 한 번에
     시도한다: 대출 은행명 텍스트(가장 확실) → 고정지출 → 보험(가맹점명까지
     보는 구체적 매칭) → 대출 금액+날짜(가장 느슨함, 보험료 등과 금액이
-    우연히 겹칠 수 있어서 마지막 수단). 실시간 알림 처리/엑셀 업로드/
-    대출·고정지출·보험 탭의 "자동 매칭" 버튼이 전부 이 함수 하나만 쓴다 -
-    예전엔 호출하는 곳마다 순서가 다르거나(엑셀 업로드는 대출 매칭 자체가
-    빠져있었음) 자기 탭만 보고 재시도해서, 같은 알림이 어느 경로로
-    처리되느냐에 따라 다르게(엉뚱하게) 배정될 수 있었다. 입구를 하나로
-    합쳐서 그런 사고를 구조적으로 막는다."""
+    우연히 겹칠 수 있어서 마지막 수단) → 혜택 없음 반복 이력(가장 마지막
+    수단 - 위 셋 다 아니면서 매달 똑같이 "혜택 없음"으로 처리돼온 카드결제).
+    실시간 알림 처리/엑셀 업로드/대출·고정지출·보험 탭의 "자동 매칭" 버튼이
+    전부 이 함수 하나만 쓴다 - 예전엔 호출하는 곳마다 순서가 다르거나
+    (엑셀 업로드는 대출 매칭 자체가 빠져있었음) 자기 탭만 보고 재시도해서,
+    같은 알림이 어느 경로로 처리되느냐에 따라 다르게(엉뚱하게) 배정될 수
+    있었다. 입구를 하나로 합쳐서 그런 사고를 구조적으로 막는다."""
     return (
         _try_auto_match_loan_account_text(conn, inbox_id)
         or _try_auto_match_recurring(conn, inbox_id)
         or _try_auto_match_insurance(conn, inbox_id)
         or _try_auto_match_loan_amount_date(conn, inbox_id)
+        or _try_auto_match_no_benefit_history(conn, inbox_id)
     )
 
 
