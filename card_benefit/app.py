@@ -1458,6 +1458,27 @@ def _try_auto_match(conn, inbox_id, fk_column, table, amount_column, name_column
         excluded = [m for m in rp["excluded_merchants"].split("\n") if m]
         return _merchant_base(item["merchant"]) in excluded
 
+    def alias_narrowed_merchant_ok(rp):
+        # 별칭을 적어둔 항목은 "이 가맹점명이 찍히면 이 항목이다"라고
+        # 사용자가 직접 특정해둔 것이다. 그런데 1차(금액) 매칭은 원래
+        # 별칭을 전혀 안 보고 금액만 본다 - 그래서 "KIA 커넥트"(5,500원
+        # 고정, 별칭 "LGU+ 통신요금")처럼 흔한 금액이면, 전혀 무관한
+        # 가맹점(맥도날드/CU편의점 등)이 우연히 같은 금액을 내도 전부
+        # 끌려들어온다. 틀린 가맹점이 나올 때마다 하나씩 제외 목록에
+        # 추가하는 건 끝이 없다(사용자가 직접 지적: "한 개씩 제외할래?
+        # LG통신요금만 포함하면 되잖아") - 제외 목록(블랙리스트) 대신
+        # 별칭(화이트리스트)이 있으면 그걸로 가맹점까지 확인한다. 별칭이
+        # 없는 항목은 기존 그대로(금액만으로 충분) 둔다 - 가맹점명이
+        # 매번 똑같이는 안 찍히는 구독도 많아서, 별칭을 안 적어둔
+        # 항목까지 전부 가맹점명을 요구하면 멀쩡히 되던 매칭이 깨진다.
+        if not rp["billing_alias"]:
+            return True
+        if not item["merchant"]:
+            return False
+        merchant_lower = re.sub(r"[()\s]", "", item["merchant"].lower())
+        tokens = _safe_name_tokens(rp[name_column]) + _safe_name_tokens(rp["billing_alias"])
+        return any(tok.lower() in merchant_lower for tok in tokens)
+
     # last4_ok는 "둘 이상 후보 중 어느 카드로 결제된 건지" 가릴 때만 쓰는
     # 보조 기준이어야 하는데, 처음부터 걸러내는 조건으로 들어가 있어서
     # 금액이 유일하게 하나뿐이어도(결제수단을 바꿨거나, 등록해둔
@@ -1469,7 +1490,7 @@ def _try_auto_match(conn, inbox_id, fk_column, table, amount_column, name_column
     amount_candidates = [
         rp for rp in active_rows
         if not is_variable_amount(rp) and rp[amount_column] == item["amount"]
-        and not merchant_excluded(rp)
+        and not merchant_excluded(rp) and alias_narrowed_merchant_ok(rp)
     ]
     amount_matches = amount_candidates
     if len(amount_matches) > 1:
@@ -1770,25 +1791,32 @@ def apply_startup_data_fixes():
                 "UPDATE inbox_items SET recurring_id = NULL WHERE recurring_id = ? AND amount != ?",
                 (kia_connect["id"], kia_connect["amount"]),
             )
-            # 금액(5,500원)은 등록값과 우연히 똑같지만 실제로는 전혀
-            # 무관한 맥도날드 결제 - 사용자가 직접 확인해줌("해제."). 그냥
-            # recurring_id만 NULL로 돌리면, 바로 이어서 실행되는
-            # _retry_auto_match_all_pending()이 금액이 정확히 같다는
-            # 이유만으로 같은 재시작 안에서 또 다시 묶어버린다(이미 한
-            # 번 겪은 사고와 똑같은 구조 - "해제"를 직접 누른 것과 똑같이
-            # 가맹점명을 제외 목록에도 넣어야 다시 안 묶인다).
-            mcd_items = conn.execute(
-                "SELECT id, merchant FROM inbox_items WHERE recurring_id = ? AND merchant LIKE '%맥도날드%'",
+
+        # 금액(5,500원)은 등록값과 우연히 똑같지만 가맹점은 전혀 무관한
+        # 결제(맥도날드/CU편의점)가 과거에 이미 "KIA 커넥트"로
+        # 자동매칭돼버린 걸 정리한다(사용자가 직접 확인해줌). 매칭
+        # 코드는 이제 별칭이 등록된 항목이면 가맹점명까지 같이 확인해서
+        # 앞으로는 이런 일이 또 생기지 않지만(alias_narrowed_merchant_ok),
+        # 과거에 이미 묶인 이 두 건은 코드를 고쳐도 저절로 안 풀리니
+        # 따로 지워준다. 가맹점명을 지금 시점 기준으로 하드코딩하는 게
+        # 번거로워 보여도, 별칭/이름 토큰으로 "안 맞으면 전부 지운다"
+        # 식으로 일반화하면 나중에 실제 카드 결제("커넥티드카서비스")로
+        # 바뀐 뒤에 별칭을 지워도 그 진짜 결제 내역까지 같이 지워버릴
+        # 위험이 있어서, 이미 확인된 이 두 건만 명시적으로 좁혀서 지운다.
+        if kia_connect:
+            wrong_items = conn.execute(
+                "SELECT id, merchant FROM inbox_items WHERE recurring_id = ? "
+                "AND (merchant LIKE '%맥도날드%' OR merchant LIKE '%씨유%')",
                 (kia_connect["id"],),
             ).fetchall()
-            if mcd_items:
+            if wrong_items:
                 excluded_row = conn.execute(
                     "SELECT excluded_merchants FROM recurring_payments WHERE id = ?", (kia_connect["id"],)
                 ).fetchone()
                 existing = [m for m in (excluded_row["excluded_merchants"] or "").split("\n") if m]
-                for mcd_item in mcd_items:
-                    conn.execute("UPDATE inbox_items SET recurring_id = NULL WHERE id = ?", (mcd_item["id"],))
-                    merchant_key = _merchant_base(mcd_item["merchant"])
+                for wi in wrong_items:
+                    conn.execute("UPDATE inbox_items SET recurring_id = NULL WHERE id = ?", (wi["id"],))
+                    merchant_key = _merchant_base(wi["merchant"])
                     if merchant_key not in existing:
                         existing.append(merchant_key)
                 conn.execute(
