@@ -1839,6 +1839,36 @@ def apply_startup_data_fixes():
                     ("\n".join(existing), kia_connect["id"]),
                 )
 
+        # 코웨이 렌탈처럼 가맹점명·금액·카드가 매달 완전히 똑같은데도
+        # 자동매칭이 안 된다는 지적이 있었다 - 과거에 실수로(또는 한 번은
+        # 맞다고 생각해서) "해제"를 눌렀다면 그 가맹점명이 excluded_merchants
+        # 에 영구히 남는데(merchant_excluded 참고), 그 값이 하필 이 고정지출/
+        # 보험 "자기 자신"의 이름·별칭과 겹치면 앞으로 그 항목에서 오는
+        # 어떤 알림도 영원히 못 잡히게 된다(자기 자신을 영구 차단하는 꼴 -
+        # 토스프라임에서 실제 있었던 "등록값과 다른 금액이 와서 해제했는데
+        # 그 가맹점명 자체가 등록된 이름과 같았던" 사고와 같은 종류). 등록된
+        # 이름/별칭의 토큰(_safe_name_tokens - 3자 미만/대기업 집단명 등은
+        # 이미 걸러짐)이 제외 항목 글자 안에 들어있으면 "자기 자신 제외"로
+        # 보고 그 항목만 빼낸다(다른 무관한 제외 항목은 그대로 둠) - 매번
+        # 실행돼도 이미 없으면 아무 일도 안 하므로 안전하다.
+        for fx_table, fx_name_column in (("recurring_payments", "name"), ("insurances", "product_name")):
+            rows = conn.execute(
+                f"SELECT id, {fx_name_column} AS name, billing_alias, excluded_merchants FROM {fx_table}"
+            ).fetchall()
+            for r in rows:
+                if not r["excluded_merchants"]:
+                    continue
+                tokens = _safe_name_tokens(r["name"]) + _safe_name_tokens(r["billing_alias"])
+                if not tokens:
+                    continue
+                excluded = [m for m in r["excluded_merchants"].split("\n") if m]
+                kept = [m for m in excluded if not any(tok.lower() in m.lower() for tok in tokens)]
+                if len(kept) != len(excluded):
+                    conn.execute(
+                        f"UPDATE {fx_table} SET excluded_merchants = ? WHERE id = ?",
+                        ("\n".join(kept), r["id"]),
+                    )
+
         conn.commit()
     except Exception:
         pass
