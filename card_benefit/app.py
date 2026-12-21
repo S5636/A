@@ -2340,7 +2340,7 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     # "금액은 조금씩 바뀌고 연체해도 늘어나는데"). 이미 계좌로 유일하게
     # 특정된 상태라 다른 대출과 헷갈릴 위험도 없으니, 이런 대출은 금액
     # 확인 자체를 생략한다.
-    if len(matches) == 1 and _is_variable_amount_loan_type(matches[0]["repayment_type"]):
+    if len(matches) == 1 and _is_variable_amount_loan_type(matches[0]):
         pass
     else:
         matches = [l for l in matches if l["monthly_payment"] and _loan_amount_matches(l, item["amount"])]
@@ -2407,25 +2407,34 @@ def _loan_amount_matches(loan, amount):
     if not effective_payment:
         return False
     diff = abs(effective_payment - amount)
-    if _is_variable_amount_loan_type(loan["repayment_type"]):
+    if _is_variable_amount_loan_type(loan):
         return diff <= max(1, effective_payment * 0.2)
     return diff <= max(1000, effective_payment * 0.01)
 
 
-def _is_variable_amount_loan_type(rtype):
+def _is_variable_amount_loan_type(loan):
     """만기일시상환(이자만)/거치식(거치기간 전후 금액이 확 바뀜)/원금균등
-    (원금은 고정이어도 총 납입액은 매달 줄어듦) - 이 세 종류는 설계상
-    매달 실제 금액이 원래 바뀐다. 연체까지 겹치면(연체이자가 붙어서)
-    그 달만 특히 더 늘어날 수도 있어서, 아무리 허용오차를 넓혀도 고정폭
-    (%든 원이든)으로는 못 따라잡는 경우가 생긴다(사용자가 직접 지적함:
-    "금액은 조금씩 바뀌고 연체해도 늘어나는데"). _loan_amount_matches의
-    허용오차 분기뿐 아니라, 계좌로 이미 유일하게 특정된 경우 금액 확인
-    자체를 건너뛸지 판단하는 데도 똑같은 기준을 쓴다."""
-    rtype = rtype or ""
+    (원금은 고정이어도 총 납입액은 매달 줄어듦)/마이너스통장(한도대출,
+    그날그날 쓴 금액만큼만 이자가 붙어서 매달 이자 자체가 들쭉날쭉함) -
+    이 네 종류는 설계상 매달 실제 금액이 원래 바뀐다. 연체까지 겹치면
+    (연체이자가 붙어서) 그 달만 특히 더 늘어날 수도 있어서, 아무리
+    허용오차를 넓혀도 고정폭(%든 원이든)으로는 못 따라잡는 경우가
+    생긴다(사용자가 직접 지적함: "금액은 조금씩 바뀌고 연체해도
+    늘어나는데"). _loan_amount_matches의 허용오차 분기뿐 아니라, 계좌로
+    이미 유일하게 특정된 경우 금액 확인 자체를 건너뛸지 판단하는 데도
+    똑같은 기준을 쓴다.
+
+    상환방식(repayment_type)은 자유 텍스트라 "마이너스통장"을 대출종류
+    (loan_type)나 이름(name)에 적어뒀을 수도 있다 - 세 칸을 다 본다."""
+    rtype = (loan["repayment_type"] or "") if loan else ""
+    combined = " ".join(
+        str((loan[c] or "")) if loan else "" for c in ("repayment_type", "loan_type", "name")
+    )
     return (
         rtype == "만기일시상환"
         or rtype.startswith("거치식")
         or ("원금균등" in rtype and "원리금균등" not in rtype)
+        or any(k in combined for k in ("마이너스통장", "마이너스 통장", "마통", "한도대출"))
     )
 
 
