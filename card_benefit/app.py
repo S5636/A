@@ -1407,10 +1407,19 @@ def _try_auto_match(conn, inbox_id, fk_column, table, amount_column, name_column
     주의: 여기선 inbox_items.status를 절대 바꾸지 않는다(recurring_id/insurance_id만
     추가로 달아둠). status를 건드리면 "받은 알림" 혜택배정 큐에서 사라지고, 전월실적
     자동집계(status가 assigned/no_benefit인 것만 합산)에서도 빠지는 문제가
-    생기기 때문 - 카드로 결제한 고정지출/보험료도 전월실적엔 그대로 잡혀야 한다."""
+    생기기 때문 - 카드로 결제한 고정지출/보험료도 전월실적엔 그대로 잡혀야 한다.
+
+    status = 'pending'인 것만 본다 - 이미 카드 혜택으로 배정(assigned)됐거나
+    대출 상환으로 확인(no_benefit)된 알림은 recurring_id/insurance_id가 여전히
+    NULL이지만(각자 다른 FK만 씀), 나중에 금액/가맹점이 우연히 다른 고정지출·
+    보험과도 맞아떨어지면 재시작 때마다 돌아가는 _auto_match_all_pending이
+    이미 끝난 알림에 엉뚱한 recurring_id/insurance_id를 또 붙여버릴 수 있다
+    (실제로 고양시청 납부처럼 매칭 때마다 잔액을 더하는 항목이 있으면,
+    전혀 무관한 대출상환건이 나중에 우연히 재매칭되면서 잔액이 또 늘어나는
+    사고로 이어질 수 있음)."""
     item = conn.execute(
         "SELECT * FROM inbox_items WHERE id = ? AND recurring_id IS NULL AND insurance_id IS NULL "
-        "AND automatch_excluded = 0",
+        "AND automatch_excluded = 0 AND status = 'pending'",
         (inbox_id,),
     ).fetchone()
     if not item or not item["amount"]:
@@ -1867,18 +1876,42 @@ def apply_startup_data_fixes():
         # 이미 걸러짐)이 제외 항목 글자 안에 들어있으면 "자기 자신 제외"로
         # 보고 그 항목만 빼낸다(다른 무관한 제외 항목은 그대로 둠) - 매번
         # 실행돼도 이미 없으면 아무 일도 안 하므로 안전하다.
+        #
+        # 다만 "한국전력 101호"/"102호"처럼 여러 항목이 이름의 일부(공통
+        # 공급사명 "한국전력")를 공유하고 billing_alias("저압"/"고압")로만
+        # 구분되는 경우가 실제로 있다(_safe_name_tokens 주석 참고) - 이때
+        # 제외 목록에 그 공유 토큰("한국전력")만 들어있으면, 그건 두 항목
+        # 중 하나를 구분하려고 일부러 넣어둔 정당한 제외일 수 있어서 "자기
+        # 제외"로 단정하면 안 된다. 그래서 같은 테이블의 다른 행도 똑같이
+        # 그 제외 항목 글자에 걸리면(=모호하면) 보수적으로 손대지 않고,
+        # 오직 이 행 하나만 걸리는 경우에만 자기 제외로 보고 지운다.
         for fx_table, fx_name_column in (("recurring_payments", "name"), ("insurances", "product_name")):
             rows = conn.execute(
                 f"SELECT id, {fx_name_column} AS name, billing_alias, excluded_merchants FROM {fx_table}"
             ).fetchall()
+            row_tokens = {
+                r["id"]: _safe_name_tokens(r["name"]) + _safe_name_tokens(r["billing_alias"])
+                for r in rows
+            }
             for r in rows:
                 if not r["excluded_merchants"]:
                     continue
-                tokens = _safe_name_tokens(r["name"]) + _safe_name_tokens(r["billing_alias"])
+                tokens = row_tokens[r["id"]]
                 if not tokens:
                     continue
                 excluded = [m for m in r["excluded_merchants"].split("\n") if m]
-                kept = [m for m in excluded if not any(tok.lower() in m.lower() for tok in tokens)]
+                kept = []
+                for m in excluded:
+                    self_hit = any(tok.lower() in m.lower() for tok in tokens)
+                    if not self_hit:
+                        kept.append(m)
+                        continue
+                    ambiguous = any(
+                        other_id != r["id"] and any(tok.lower() in m.lower() for tok in other_tokens)
+                        for other_id, other_tokens in row_tokens.items()
+                    )
+                    if ambiguous:
+                        kept.append(m)
                 if len(kept) != len(excluded):
                     conn.execute(
                         f"UPDATE {fx_table} SET excluded_merchants = ? WHERE id = ?",
@@ -1951,7 +1984,6 @@ def _try_auto_match_recurring(conn, inbox_id):
 
 def _try_auto_match_insurance(conn, inbox_id):
     return _try_auto_match(conn, inbox_id, "insurance_id", "insurances", "monthly_premium", "product_name")
-    return matched
 
 
 def _nearest_payment_day_gap(payment_day, occurred_date):
@@ -2144,7 +2176,9 @@ def _try_auto_match_loan_account_text(conn, inbox_id):
     봐주지 않는다 - 계좌/문구로 특정되는 가장 확실한 매칭이라 제일
     먼저 시도한다."""
     item = conn.execute(
-        "SELECT * FROM inbox_items WHERE id = ? AND status = 'pending' AND automatch_excluded = 0", (inbox_id,)
+        "SELECT * FROM inbox_items WHERE id = ? AND status = 'pending' AND automatch_excluded = 0 "
+        "AND recurring_id IS NULL AND insurance_id IS NULL",
+        (inbox_id,),
     ).fetchone()
     if not item:
         return False
@@ -2415,7 +2449,9 @@ def _try_auto_match_loan_amount_date(conn, inbox_id):
     둘 다 있어야) 허용한다. 일반 카드결제는 "할부"만 쓰지 이 업종명
     자체는 절대 안 쓴다."""
     item = conn.execute(
-        "SELECT * FROM inbox_items WHERE id = ? AND status = 'pending' AND automatch_excluded = 0", (inbox_id,)
+        "SELECT * FROM inbox_items WHERE id = ? AND status = 'pending' AND automatch_excluded = 0 "
+        "AND recurring_id IS NULL AND insurance_id IS NULL",
+        (inbox_id,),
     ).fetchone()
     if not item or not item["amount"]:
         return False
