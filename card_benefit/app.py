@@ -2016,6 +2016,17 @@ def apply_startup_data_fixes():
                     (apt_fee_id, label, s["id"]),
                 )
 
+        # "카카오 골프"의 별칭이 "카카오브이엑스"(한글 발음 표기)로 등록돼
+        # 있는데, 실제 알림의 가맹점명은 "카카오VX"(영문 VX 그대로) -
+        # 사람 눈엔 같은 상호로 보여도 문자열로는 전혀 다르니
+        # alias_narrowed_merchant_ok의 부분일치 검사가 항상 실패해서
+        # 금액(9,900원)이 정확히 같아도 매번 자동매칭이 막혀 있었다(사용자
+        # 지적: "또 자동 매칭"). 알림에 실제로 찍히는 표기 그대로 고친다.
+        conn.execute(
+            "UPDATE recurring_payments SET billing_alias = '카카오VX' "
+            "WHERE name = '카카오 골프' AND billing_alias = '카카오브이엑스'"
+        )
+
         conn.commit()
     except Exception:
         pass
