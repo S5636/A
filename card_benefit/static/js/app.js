@@ -3122,14 +3122,22 @@
       state = data;
       render();
 
-      const p = data.ocr_preview || {};
-      // 레이아웃이 카드사/은행 앱마다 달라서 완벽하게는 못 읽을 수 있어서,
+      // 레이아웃이 카드사/은행 앱마다 완벽하게는 못 읽을 수 있어서,
       // 뭘로 읽었는지 바로 보여줘서 틀렸으면 바로 알아챌 수 있게 한다.
-      lines[lines.length - 1] = `<div class="upload-log-item">${prefix}` +
-        `읽은 내용: ${p.amount != null ? fmt(p.amount) + "원" : "(금액 못 읽음)"}` +
-        `${p.merchant ? " · " + escapeHtml(p.merchant) : ""}${p.occurred_at ? " · " + escapeHtml(shortDate(p.occurred_at)) : ""}` +
-        `${p.last4 ? " · 카드뒷자리 " + escapeHtml(p.last4) : " · (카드뒷자리 못 읽음)"} ` +
-        `- 큐에 등록됨</div>`;
+      // 한 캡쳐에 "알림톡 도착" 말풍선이 여러 개 있으면(스크롤해서 여러
+      // 건을 한 번에 캡쳐한 경우) 서버가 각각 따로 큐에 등록하므로, 그만큼
+      // 로그 줄도 각각 따로 보여준다(하나만 보여주면 나머지 건이 실제로는
+      // 등록됐는데도 안 올라간 것처럼 보일 수 있음).
+      const previewList = data.ocr_previews && data.ocr_previews.length ? data.ocr_previews : [data.ocr_preview || {}];
+      const previewLine = (p, idx) => {
+        const bubblePrefix = previewList.length > 1 ? `(말풍선 ${idx + 1}/${previewList.length}) ` : "";
+        return `<div class="upload-log-item">${prefix}${bubblePrefix}` +
+          `읽은 내용: ${p.amount != null ? fmt(p.amount) + "원" : "(금액 못 읽음)"}` +
+          `${p.merchant ? " · " + escapeHtml(p.merchant) : ""}${p.occurred_at ? " · " + escapeHtml(shortDate(p.occurred_at)) : ""}` +
+          `${p.last4 ? " · 카드뒷자리 " + escapeHtml(p.last4) : " · (카드뒷자리 못 읽음)"} ` +
+          `- 큐에 등록됨</div>`;
+      };
+      lines[lines.length - 1] = previewList.map(previewLine).join("");
       renderLog();
     }
 

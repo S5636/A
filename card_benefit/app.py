@@ -2049,6 +2049,40 @@ def apply_startup_data_fixes():
                 (jeonbuk[0]["id"],),
             )
 
+        # 한 캡쳐에 "알림톡 도착" 말풍선이 여러 개 있었는데 아직 쪼개는
+        # 코드가 없던 시절에 이미 한 건으로 통째로 들어와버린 과거 큐
+        # 항목을 여기서 찾아서 나눈다(_split_ocr_notification_blocks 참고
+        # - 180원/12,800원 두 건이 한 건으로 묶여 들어온 실제 사례).
+        # 아직 혜택 배정 전(pending)인 것만 대상으로 한다 - 이미 혜택
+        # 배정/혜택없음 처리까지 끝난 건은 사용자가 이미 확인한 금액을
+        # 기준으로 기록이 끝난 상태라 건드리지 않는다.
+        merged = conn.execute(
+            "SELECT id, raw_text FROM inbox_items WHERE status = 'pending' AND source = 'screenshot' "
+            "AND deleted_at IS NULL"
+        ).fetchall()
+        for m in merged:
+            raw_lines = (m["raw_text"] or "").split("\n")
+            marker_count = sum(1 for ln in raw_lines if _ALIMTALK_ARRIVAL_RE.match((ln or "").strip()))
+            if marker_count < 2:
+                continue
+            blocks = _split_ocr_notification_blocks(raw_lines)
+            parsed_blocks = [(b, _parse_receipt_ocr(b)) for b in blocks]
+            parsed_blocks = [(b, p) for b, p in parsed_blocks if p["amount"] is not None]
+            if len(parsed_blocks) < 2:
+                continue
+            conn.execute("DELETE FROM inbox_items WHERE id = ?", (m["id"],))
+            for block, parsed in parsed_blocks:
+                notif_issuer = parse_notification("\n".join(block))["issuer"]
+                occurred_at = parsed["occurred_at"] or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                cur = conn.execute(
+                    """INSERT INTO inbox_items
+                       (raw_text, amount, last4, issuer, merchant, occurred_at, approval_no, source, status)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'screenshot', 'pending')""",
+                    ("\n".join(block), parsed["amount"], parsed["last4"], notif_issuer, parsed["merchant"],
+                     occurred_at, parsed["approval_no"]),
+                )
+                _try_auto_match_all(conn, cur.lastrowid)
+
         conn.commit()
     except Exception:
         pass
@@ -6889,6 +6923,34 @@ def _find_ampm_fallback_time(lines):
     return None
 
 
+# 카카오톡 알림 화면을 캡쳐할 때, 스크롤에 여러 건의 "알림톡 도착" 말풍선이
+# 한 화면에 같이 찍히는 경우가 있다(실제로 재현됨 - 180원짜리 결제와
+# 12,800원짜리 결제가 한 캡쳐에 같이 들어있었는데, 전체를 한 건으로 읽어서
+# 첫 번째 금액(180원)만 큐에 등록되고 두 번째 결제는 통째로 묻혀버림).
+# "알림톡 도착"은 카카오톡 자체의 고정 UI 문구라 말풍선마다 정확히 한 번씩
+# 나오므로, 이 줄이 나오는 지점을 말풍선 경계로 본다(OCR이 "톡"을 "록"으로
+# 흔히 잘못 읽어서 그것도 같이 받아준다).
+_ALIMTALK_ARRIVAL_RE = re.compile(r"^알림\s*[톡록]\s*도착$")
+
+
+def _split_ocr_notification_blocks(lines):
+    """OCR로 읽은 줄 목록을 "알림톡 도착" 말풍선 단위로 쪼갠다. 말풍선
+    표시가 2번 미만이면(일반 영수증/상세내역 캡쳐이거나 알림톡 캡쳐라도
+    한 건뿐인 경우) 쪼갤 이유가 없으므로 원래 줄 전체를 그대로 한 덩어리로
+    돌려준다 - 기존 단일 캡쳐 동작과 완전히 동일하게 유지하기 위함."""
+    marker_idx = [i for i, ln in enumerate(lines) if _ALIMTALK_ARRIVAL_RE.match((ln or "").strip())]
+    if len(marker_idx) < 2:
+        return [lines]
+    blocks = []
+    starts = marker_idx if marker_idx[0] == 0 else [0] + marker_idx
+    for i, start in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(lines)
+        block = lines[start:end]
+        if block:
+            blocks.append(block)
+    return blocks
+
+
 def _parse_receipt_ocr(lines):
     amount = None
     merchant = ""
@@ -7126,36 +7188,53 @@ def create_inbox_item_from_image():
         lines.append(text)
 
     raw_text = "\n".join(lines)
-    parsed = _parse_receipt_ocr(lines)
-    if parsed["amount"] is None:
+    # 한 캡쳐에 "알림톡 도착" 말풍선이 여러 개 찍혀 있으면(스크롤해서
+    # 여러 건을 한 번에 캡쳐한 경우) 통째로 한 건으로 읽으면 첫 번째
+    # 금액만 잡히고 나머지 결제는 영영 묻혀버린다(실제 재현됨 - 180원과
+    # 12,800원이 한 캡쳐에 같이 있었는데 180원 한 건으로만 큐에 등록됨).
+    # 말풍선 단위로 쪼개서 각각 따로 파싱/등록한다. 말풍선이 하나뿐이면
+    # (또는 "알림톡 도착" 표시가 아예 없는 일반 영수증/상세내역 캡쳐면)
+    # 쪼개지 않고 기존과 완전히 동일하게 동작한다.
+    blocks = _split_ocr_notification_blocks(lines)
+    parsed_blocks = []
+    for block in blocks:
+        p = _parse_receipt_ocr(block)
+        if p["amount"] is not None:
+            parsed_blocks.append((block, p))
+
+    if not parsed_blocks:
         return jsonify({
             "error": "금액을 못 읽었습니다. 더 선명한 캡쳐로 다시 올리거나, "
                      "필요하면 직접 알림을 추가해주세요.",
             "ocr_text": raw_text,
         }), 400
 
-    occurred_at = parsed["occurred_at"] or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     conn = get_conn()
+    previews = []
     try:
-        cur = conn.execute(
-            """INSERT INTO inbox_items
-               (raw_text, amount, last4, issuer, merchant, occurred_at, approval_no, source, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'screenshot', 'pending')""",
-            (raw_text, parsed["amount"], parsed["last4"], parsed["issuer"], parsed["merchant"], occurred_at,
-             parsed["approval_no"]),
-        )
-        _try_auto_match_all(conn, cur.lastrowid)
+        for block, parsed in parsed_blocks:
+            occurred_at = parsed["occurred_at"] or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            cur = conn.execute(
+                """INSERT INTO inbox_items
+                   (raw_text, amount, last4, issuer, merchant, occurred_at, approval_no, source, status)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'screenshot', 'pending')""",
+                ("\n".join(block), parsed["amount"], parsed["last4"], parsed["issuer"], parsed["merchant"],
+                 occurred_at, parsed["approval_no"]),
+            )
+            _try_auto_match_all(conn, cur.lastrowid)
+            previews.append({
+                "amount": parsed["amount"],
+                "merchant": parsed["merchant"],
+                "occurred_at": occurred_at,
+                "last4": parsed["last4"],
+            })
         conn.commit()
     finally:
         conn.close()
 
     result = serialize_full()
-    result["ocr_preview"] = {
-        "amount": parsed["amount"],
-        "merchant": parsed["merchant"],
-        "occurred_at": occurred_at,
-        "last4": parsed["last4"],
-    }
+    result["ocr_preview"] = previews[0]
+    result["ocr_previews"] = previews
     return jsonify(result)
 
 
