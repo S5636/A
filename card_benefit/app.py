@@ -6943,6 +6943,15 @@ def _get_ocr_reader():
     왜곡시킬 위험도 없앤다)."""
     global _OCR_READER
     if _OCR_READER is None:
+        # paddlex가 CPU에서 기본으로 켜는 mkldnn(oneDNN) 가속 경로가, 이
+        # 인식 모델의 특정 연산(ArrayAttribute<DoubleAttribute>)을 PIR
+        # 실행기로 변환하는 걸 아직 지원 안 해서 "(Unimplemented)
+        # ConvertPirAttribute..." 오류로 글자 인식 자체가 전부 실패하는
+        # 사고가 실제로 재현됨(Windows CPU 환경). paddlex는 이 기본 켜짐
+        # 여부를 PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT 환경변수로 끌 수 있게
+        # 열어뒀다 - paddlex를 아직 한 번도 import하기 전에(그래야 이
+        # 환경변수를 읽는 모듈이 그 값을 반영해서 초기화됨) 꺼둔다.
+        os.environ.setdefault("PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT", "False")
         from paddleocr import PaddleOCR
         engine = PaddleOCR(
             lang="korean",
