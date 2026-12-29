@@ -2027,6 +2027,28 @@ def apply_startup_data_fixes():
             "WHERE name = '카카오 골프' AND billing_alias = '카카오브이엑스'"
         )
 
+        # 일회성 보정: 전북은행 알림톡(2026-01-04 기준, 120회차 중 1회차,
+        # 대출원리금 예상금액 88,287원(원금 73,000원+이자 15,287원), 납입 후
+        # 예상 잔액 3,927,000원 - 아직 "납입하실"이라고 돼 있어 1회차는
+        # 아직 안 낸 상태)을 사용자가 보여주며 등록해둔 값과 다르다고
+        # 확인해줌. 아직 안 낸 상태이므로 지금 잔액은 3,927,000+73,000=
+        # 4,000,000원이고, 이자(15,287원)/잔액(4,000,000원)으로 역산한
+        # 연이자율은 약 4.59%. 다음 확인(서버 코드 타임스탬프가 이 커밋
+        # 이후로 넘어간 뒤) 받으면 이 블록은 지운다 - current_balance는
+        # 평소 상환 기록으로 계속 바뀌는 값이라 영구히 남겨두면 나중에
+        # 실제 상환 후에도 재시작마다 이 값으로 되돌려버리는 사고로
+        # 이어지기 때문.
+        jeonbuk = conn.execute("SELECT id FROM loans WHERE name LIKE '%전북%'").fetchall()
+        if len(jeonbuk) == 1:
+            conn.execute(
+                "UPDATE loans SET principal = 4000000, current_balance = 4000000, interest_rate = 4.59, "
+                "monthly_payment = 88287, payment_day = 4, "
+                "repayment_type = CASE WHEN repayment_type = '' THEN '원리금균등분할상환' ELSE repayment_type END "
+                "WHERE id = ? AND (current_balance != 4000000 OR interest_rate != 4.59 "
+                "OR monthly_payment != 88287 OR payment_day != 4)",
+                (jeonbuk[0]["id"],),
+            )
+
         conn.commit()
     except Exception:
         pass
