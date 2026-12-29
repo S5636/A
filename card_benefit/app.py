@@ -5944,7 +5944,7 @@ def _build_loan_diag_text():
     conn = get_conn()
     try:
         diag_lines = ["[증빙파일 자동매칭 진단]"]
-        for pkg in ("pypdf", "fitz", "easyocr", "PIL", "numpy"):
+        for pkg in ("pypdf", "fitz", "paddleocr", "PIL", "numpy"):
             try:
                 __import__(pkg)
                 diag_lines.append(f"  {pkg}: 설치됨")
@@ -6888,17 +6888,69 @@ _DATE_LINE_RE = re.compile(
 # 줄 전체가 정확히 날짜 모양이어야 해서 "09.2300"처럼 초 자리가 깨지면
 # 전체매칭엔 실패하지만, 그래도 날짜 줄인 건 맞으므로 이걸로 한 번 더 본다.
 _DATE_LIKE_RE = re.compile(r"\d{2}(?:\d{2})?[.\-]\d{1,2}[.\-]\d{1,2}")
+class _PaddleOCRAdapter:
+    """영수증/알림톡 캡쳐의 한글 인식 품질이 너무 떨어진다는 지적을 받아
+    easyocr에서 paddleocr로 엔진을 바꿨다. 두 라이브러리의 호출 방식이
+    전혀 달라서(paddleocr 3.x는 predict()가 'rec_texts'/'rec_polys'/
+    'rec_scores' 키를 가진 dict류 결과를 이미지당 하나씩 돌려주는 반면,
+    easyocr은 readtext()가 [bbox, text, 신뢰도] 튜플 목록을 바로 돌려줌),
+    기존에 이미 검증된 호출부(_ocr_pil_image/영수증 OCR/숫자 전용 재인식
+    - allowlist까지 쓰는 곳 포함) 전체를 고치는 대신, easyocr의
+    readtext(image, detail=, paragraph=, allowlist=) 모양을 그대로 흉내내는
+    얇은 어댑터 하나만 두고 엔진 생성 부분만 바꿨다. paddleocr pipeline은
+    이미지를 BGR 순서로 기대하는데(ReadImage(format="BGR")), 호출부는 전부
+    PIL Image.convert("RGB")로 읽은 걸 그대로 넘기므로, 여기서 채널
+    순서를 한 번 뒤집어 보정한다."""
+
+    def __init__(self, engine):
+        self._engine = engine
+
+    def readtext(self, image, detail=1, paragraph=False, allowlist=None):
+        import numpy as np
+        if not isinstance(image, np.ndarray):
+            # PIL 전처리가 실패했을 때(드묾) 원본 바이트를 그대로 넘기던
+            # easyocr 시절 호환 경로 - paddleocr의 predict()는 파일경로/
+            # numpy 배열만 받고 원본 바이트는 안 받으므로, 여기서 직접
+            # 디코딩한다.
+            from PIL import Image
+            image = np.array(Image.open(BytesIO(image)).convert("RGB"))
+        bgr_image = image[:, :, ::-1]
+        out = []
+        for result in self._engine.predict(bgr_image):
+            texts = result.get("rec_texts") or []
+            polys = result.get("rec_polys") or []
+            scores = result.get("rec_scores") or []
+            for i, text in enumerate(texts):
+                if allowlist:
+                    text = "".join(ch for ch in text if ch in allowlist)
+                bbox = polys[i] if i < len(polys) else []
+                score = scores[i] if i < len(scores) else 1.0
+                out.append([bbox, text, score])
+        if detail == 0:
+            return [t[1] for t in out]
+        return out
+
+
 _OCR_READER = None
 
 
 def _get_ocr_reader():
-    """easyocr Reader는 생성(모델 로딩)이 느려서 한 번만 만들고 재사용한다
+    """PaddleOCR 엔진(모델 로딩)은 생성이 느려서 한 번만 만들고 재사용한다
     (서버 켜져 있는 동안 계속). 첫 호출 때 모델을 인터넷에서 받아오므로
-    그때만 느리고 그다음부턴 로컬에 캐시돼서 빠름."""
+    그때만 느리고 그다음부턴 로컬에 캐시돼서 빠름. 문서 방향 보정/휘어짐
+    보정은 휴대폰 알림/카드 앱 캡쳐처럼 이미 똑바로 선 화면 캡쳐에는
+    불필요해서 꺼둔다(그만큼 더 빠르고, 불필요한 보정이 오히려 글자를
+    왜곡시킬 위험도 없앤다)."""
     global _OCR_READER
     if _OCR_READER is None:
-        import easyocr
-        _OCR_READER = easyocr.Reader(["ko", "en"], gpu=False)
+        from paddleocr import PaddleOCR
+        engine = PaddleOCR(
+            lang="korean",
+            use_doc_orientation_classify=False,
+            use_doc_unwarping=False,
+            use_textline_orientation=False,
+        )
+        _OCR_READER = _PaddleOCRAdapter(engine)
     return _OCR_READER
 
 
