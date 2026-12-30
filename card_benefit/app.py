@@ -2083,6 +2083,20 @@ def apply_startup_data_fixes():
                 )
                 _try_auto_match_all(conn, cur.lastrowid)
 
+        # 일회성 보정: "KB카드 대출" 상환일이 30일이 아니라 31일로 등록돼
+        # 있어야 한다고 사용자가 확인해줌("31로 적혀있는데 30일이라고
+        # 말해도 알아들어" - 화면에 31로 보이는 걸 본인이 직접 확인한
+        # 값). 이름에 "KB"와 "카드"가 둘 다 들어간 대출이 정확히 하나일
+        # 때만 반영한다.
+        kb_card_loan = conn.execute(
+            "SELECT id FROM loans WHERE name LIKE '%KB%' AND name LIKE '%카드%'"
+        ).fetchall()
+        if len(kb_card_loan) == 1:
+            conn.execute(
+                "UPDATE loans SET payment_day = 31 WHERE id = ? AND payment_day != 31",
+                (kb_card_loan[0]["id"],),
+            )
+
         conn.commit()
     except Exception:
         pass
